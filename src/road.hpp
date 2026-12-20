@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <optional>
@@ -20,10 +21,17 @@ inline double distance(Point a,Point b) {
 #include "route.hpp"
 namespace rb {
 constexpr int river=4, gate=int(std::size(road))-1;
-struct Step { Point pos; double minutes; int node; };
+#include "stories.hpp"
+struct Step { Point pos; double minutes; int node; bool halt=false; bool walkable=false; unsigned trigger=0; Site site{}; };
 struct Plan {
     std::vector<Step> steps;
+    std::vector<Zone> generated;
     int direction=1;
+    const Zone* encounter(int id)const {
+        for(auto& z:generated)if(z.node==id)return &z;
+        if(generated.empty())for(auto& z:zones)if(z.node==id)return &z;
+        return nullptr;
+    }
     double total() const {return steps.back().minutes;}
     Point at(double t) const {
         for (size_t i=1;i<steps.size();i++) {
@@ -75,36 +83,161 @@ inline std::optional<Plan> plan(Point here,int dest) {
     }
     return p;
 }
+enum class Threat { bandit,vampire,cultist,wolf,bear,sabre };
+constexpr std::array<const char*,6> names{"bandit","vampire","cultist","wolf","bear","sabre"};
+constexpr int minGroup[]={3,2,2,3,1,1},maxGroup[]={5,3,3,5,1,2};
+constexpr int typeIndex(Threat t){return static_cast<int>(t);}
+inline int evasion(float sneak){
+    return std::isfinite(sneak)?int(std::lround(std::clamp(sneak,0.f,95.f))):0;
+}
+// Player and story requirements for recurring road encounters, not the
+// one-time town introduction. Unknown quest/global data stays locked.
+struct RoadStory {
+    bool enabled=false;
+    int voiceStage=-1,miraakStage=-1,level=0;
+    bool island=false,hunter=false,harkonAlive=false;
+    double today=-1,nextSpecial=-1;
+    int cultistChance=0;
+    bool cultists()const{
+        return enabled&&voiceStage>=160&&miraakStage>=0&&miraakStage<550&&
+            (level>=25||island)&&cultistChance>0;
+    }
+    bool vampires()const{
+        return enabled&&hunter&&harkonAlive&&nextSpecial>=0&&today>nextSpecial;
+    }
+};
 struct Config {
     int chance=10, avoid=50, force=0;
     double seconds=12;
+    int vanillaChance=25;
+    bool vanilla=true,bandits=true;
+    std::array<bool,6> allowed{true,false,false,false,false,false};
+    int sneak=0;
+    JourneyRules stories;
+    int maxEncounters=3,gapMinutes=15;
+    int cultistChance=100;
+    void filterStory(const RoadStory& story){
+        allowed[typeIndex(Threat::cultist)]&=story.cultists();
+        allowed[typeIndex(Threat::vampire)]&=story.vampires();
+        cultistChance=story.cultistChance;
+    }
 };
-enum class Phase {preview,running,choice,stopPrompt,ready,consumed,cancelled};
+// Change playback only. The clock, stops and encounter checks use route minutes.
+inline double animationSeconds(double minutes,int maximum,int minimumTenths){
+    double cap=std::clamp(maximum,6,30);
+    return std::clamp(minutes*cap/240.,std::clamp(minimumTenths,10,50)/10.,cap);
+}
+struct Trigger {unsigned id;Point pos;};
+inline void bindEvents(Plan& p,const std::vector<Trigger>& triggers){
+    for(auto& t:triggers){
+        size_t best=0;
+        double score=1750.;
+        for(size_t i=1;i+1<p.steps.size();i++){
+            auto& s=p.steps[i];
+            if(!(s.walkable||safe(s.node))||s.trigger||s.minutes<6||p.total()-s.minutes<6)continue;
+            double d=distance(s.pos,t.pos);
+            if(d<score&&std::abs(s.pos.z-t.pos.z)<700){score=d;best=i;}
+        }
+        if(best){
+            auto& step=p.steps[best];
+            step.trigger=t.id;step.halt=true;
+        }
+    }
+}
+enum class Phase {preview,running,choice,scene,stopPrompt,ready,consumed,cancelled};
 enum class Action {none,accept,back,stop};
-struct Arrival { Step target; int count,direction; };
+// The sample only exists in a map-only simulation. No synthetic position is
+// ever used as a world landing or spawn point.
+inline void prepareSample(Plan& route,JourneyRules& r){
+    r.stock.fill(20);
+    auto mark=[&](double at){
+        auto it=std::lower_bound(route.steps.begin(),route.steps.end(),at,
+            [](const Step& s,double time){return s.minutes<time;});
+        if(it->minutes!=at)it=route.steps.insert(it,Step{route.at(at),at,-3});
+        it->halt=true;it->trigger=0;
+        return size_t(it-route.steps.begin());
+    };
+    auto first=mark(route.total()/3.);
+    auto second=mark(route.total()*2./3.);
+    for(size_t i=1;i<first;i++)route.steps[i].trigger=0;
+    auto& s=route.steps[first];s.site.owner=1;s.site.camp=true;
+    route.steps[second].site.shelter=true;
+    route.steps[second].walkable=true;
+    route.steps[second].site.fork=true;
+    if(!route.encounter(s.node))route.generated.push_back(Zone{s.node});
+}
+struct Arrival {
+    Step target; int count,direction;
+    bool endpoint=false;
+    Point previous{},spots[5]{};
+    Threat threat=Threat::bandit;
+    Ledger ledger;
+};
 struct Session {
     Plan route;
     Config cfg;
     Phase state=Phase::preview;
     double elapsed=0;
     size_t next=1,last=0;
-    bool encountered=false;
+    int encountersSeen=0;
+    double nextEligible=0;
+    bool vanilla=false;
     int group=0;
+    Threat threat=Threat::bandit;
     std::mt19937 rng;
-    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){}
+    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){tales.ledger.memory=cfg.stories.memory;}
     int roll(int n){return std::uniform_int_distribution<int>(1,n)(rng);}
+    #include "choices.hpp"
+    bool chooseThreat(){
+        int options[6]{},count=0;
+        for(int i=0;i<6;i++)if(cfg.allowed[i]){
+            if(i==typeIndex(Threat::cultist)&&cfg.cultistChance<100&&roll(100)>cfg.cultistChance)continue;
+            options[count++]=i;
+        }
+        if(!count&&cfg.force!=1)return false;
+        int index=cfg.force==1?0:options[count==1?0:roll(count)-1];
+        if(!cfg.force&&index==0&&route.steps[last].minutes<=tales.companyUntil&&roll(100)<=75)return false;
+        threat=Threat(index);
+        group=minGroup[index]+roll(1+maxGroup[index]-minGroup[index])-1;
+        return true;
+    }
+    void prompt(double minutes,bool isVanilla){
+        elapsed=minutes;
+        vanilla=isVanilla;
+        ++encountersSeen;
+        nextEligible=minutes+cfg.gapMinutes;
+        cfg.force=0;  // A test encounter never forces the rest of the journey.
+        state=Phase::choice;
+    }
     void advance(double seconds) {
         if(state!=Phase::running||seconds<=0)return;
-        double target=std::min(route.total(),elapsed+route.total()*seconds/cfg.seconds);
+        double advanceBy=route.total()*seconds/cfg.seconds;
+        if(elapsed<tales.companyUntil)advanceBy-=.25*std::min(advanceBy/1.25,tales.companyUntil-elapsed);
+        double target=std::min(route.total(),elapsed+advanceBy);
+        if(route.total()-target<1e-8)target=route.total();
         while(next<route.steps.size() && route.steps[next].minutes<=target) {
             auto i=next++;
             auto& s=route.steps[i];
-            if(!safe(s.node)||s.minutes<0.1)continue;
+            if(tales.escort&&i==tales.revealAt){
+                last=i;elapsed=s.minutes;s.halt=true;tales.escort=false;
+                tales.active=Tale::pilgrim;tales.beat=Beat::reveal;state=Phase::scene;return;
+            }
+            if((!s.halt&&!safe(s.node))||s.minutes<0.1)continue;
             last=i;
-            if(!encountered && zone(s.node) && s.minutes>=5 && route.total()-s.minutes>=5 &&
-                (cfg.force?cfg.force==s.node:roll(100)<=cfg.chance)){
-                elapsed=s.minutes; encountered=true; group=2+roll(3);
-                state=Phase::choice; return;
+            if(encountersSeen>=cfg.maxEncounters||s.minutes<nextEligible)continue;
+            if(cfg.stories.sample){
+                if(s.minutes>=route.total()/3.&&offer())return;
+                continue;
+            }
+            if(s.trigger&&(cfg.force==2||(!cfg.force&&cfg.vanilla&&roll(100)<=cfg.vanillaChance))){
+                prompt(s.minutes,true);return;
+            }
+            if(offer())return;
+            if(tales.warning&&route.encounter(s.node)&&!cfg.force){tales.warning=false;continue;}
+            if((cfg.bandits||cfg.force==1)&&route.encounter(s.node)&&s.minutes>=5&&route.total()-s.minutes>=5&&
+               (cfg.force?cfg.force==1||cfg.force==s.node:roll(100)<=cfg.chance)){
+                if(!chooseThreat())continue;
+                prompt(s.minutes,false);return;
             }
         }
         elapsed=target;
@@ -123,10 +256,11 @@ struct Session {
             if(a==Action::stop && last)state=Phase::stopPrompt;
             if(a==Action::back)state=Phase::cancelled;
             break;
+        case Phase::scene:resolve(a);break;
         case Phase::choice:
             if(a==Action::accept)state=Phase::ready;
             else if(a==Action::back){
-                if(roll(100)<=cfg.avoid){group=0;state=Phase::running;}
+                if(roll(100)<=cfg.avoid){group=0;vanilla=false;threat=Threat::bandit;state=Phase::running;}
                 else state=Phase::ready;
             }
             break;
@@ -140,7 +274,17 @@ struct Session {
     std::optional<Arrival> take(){
         if(state!=Phase::ready)return {};
         state=Phase::consumed;
-        return Arrival{route.steps[last],group,route.direction};
+        Arrival ticket{route.steps[last],group,route.direction,last+1==route.steps.size(),route.steps[last-1].pos};
+        ticket.threat=threat;
+        ticket.target.minutes+=tales.extra(ticket.target.minutes);
+        ticket.ledger=tales.ledger;
+        if(!vanilla)ticket.target.trigger=0;
+        if(group||ticket.ledger.meeting==Meeting::hunter||ticket.ledger.meeting==Meeting::deer){
+            auto z=route.encounter(ticket.target.node);
+            if(!z)return {};
+            std::copy_n(route.direction>0?z->north:z->south,5,ticket.spots);
+        }
+        return ticket;
     }
 };
 struct Date {int year,month,day;double hour;};

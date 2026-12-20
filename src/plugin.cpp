@@ -1,7 +1,12 @@
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
 #include <spdlog/sinks/basic_file_sink.h>
-#include "road.hpp"
+#include "network.hpp"
+#include "detour.hpp"
+#include "projection.hpp"
+#include "style.hpp"
+#include "prompts.hpp"
+#include "mounted.hpp"
 
 namespace {
 using namespace rb;
@@ -27,8 +32,6 @@ std::map<std::string,std::string> readFile(std::string name){
     }
     return values;
 }
-int mode=1,probe=0;
-Config cfg;
 std::recursive_mutex guard;
 std::optional<Session> trip;
 std::uint64_t serial=0;
@@ -42,43 +45,40 @@ struct History {
     double until=0;
     unsigned ids[5]{},bases[5]{};
 } history;
+MountedCooldown mounted;
+int prisonerMemory=0;
+Clock::time_point backInGame{};
+double cachedDay=-1;
+double gameDay(){
+    auto calendar=RE::Calendar::GetSingleton();
+    return calendar&&calendar->gameDaysPassed?calendar->GetDaysPassed():-1.;
+}
 Point position(Ref* ref){
     auto v=ref->GetPosition();
     return {v.x,v.y,v.z};
 }
 RE::NiPoint3 world(Point p){return {float(p.x),float(p.y),float(p.z)};}
-bool eligible(Player* p) {
-    return p && p->GetWorldspace() && p->GetWorldspace()->GetFormID()==0x3C &&
-           p->GetParentCell() && !p->GetParentCell()->IsInteriorCell() &&
-           !p->IsOnMount() && !p->IsDead() && !p->IsInCombat() &&
-           !p->IsOverEncumbered() && !p->IsInKillMove() && !p->IsSwimming() &&
-           RE::ControlMap::GetSingleton()->IsMovementControlsEnabled();
-}
-bool discovered(Ref* ref){
-    auto ex=ref ? ref->extraList.GetByType<RE::ExtraMapMarker>():nullptr;
-    using Flags=RE::MapMarkerData::Flag;
-    return ex && ex->mapData && ex->mapData->flags.all(Flags::kVisible,Flags::kCanTravelTo);
-}
-bool recheck(double tolerance) {
-    auto p=Player::GetSingleton();
-    auto cal=RE::Calendar::GetSingleton();
-    return eligible(p) && distance(position(p),origin)<100 &&
-        discovered(RE::TESForm::LookupByID<Ref>(destID)) &&
-        cal && cal->timeScale && cal->GetTimescale()>0 &&
-        std::abs(cal->GetDaysPassed()-startDay)*1440<tolerance;
-}
+#include "framework.hpp"
+#include "locations.hpp"
 void tell(const char* key){RE::DebugNotification(tr(key).c_str());}
 void hideMap(){
     RE::UIMessageQueue::GetSingleton()->AddMessage(Map::MENU_NAME,RE::UI_MESSAGE_TYPE::kHide,nullptr);
 }
 #include "world.hpp"
 #include "overlay.hpp"
+bool isTravelling(){return trip.has_value()||pending.has_value();}
 
 void discard(){
+    mapbuttons::remove();
+    clearHud();
+    cursorHidden(false);
     ++serial;trip.reset();pending.reset();input=Action::none;
+    prisonerMemory=0;mounted={};backInGame={};cachedDay=-1;horseNoticeUntil={};
 }
-void endMap(Map* m){
-    removeOverlay(m);
+void endMap(Map*){
+    cursorHidden(false);
+    mapbuttons::remove();
+    clearHud();
     trip.reset();input=Action::none;
 }
 using Confirm=RE::FastTravelConfirmCallback;
@@ -93,36 +93,63 @@ REL::Relocation<decltype(confirm)> vanillaConfirm;
 REL::Relocation<decltype(animate)> vanillaAnimate;
 REL::Relocation<decltype(controls)> vanillaControls;
 
-bool preview(Map* m,Ref* marker) {
-    auto id=marker->GetFormID();
-    if(mode==0 || (id!=cityID && id!=riverID) || !discovered(marker))return false;
-    auto p=Player::GetSingleton();
-    auto cal=RE::Calendar::GetSingleton();
-    if(!eligible(p)||!m->worldSpace||m->worldSpace->GetFormID()!=0x3C || !cal ||
-        !cal->gameDaysPassed||!cal->gameHour||!cal->timeScale||!m->uiMovie)return false;
-    auto route=plan(position(p),id==cityID?gate:river);
-    if(!route)return false;
-    origin=position(p);destID=id;startHour=cal->GetHour();startDay=cal->GetDaysPassed();
-    auto opts=cfg;
-    if(startDay<history.until){opts.chance=0;opts.force=0;}
-    trip.emplace(std::move(*route),opts,engine());
-    input=Action::none;
-    frame=Clock::now();armed=frame+std::chrono::milliseconds(350);
-    if(!draw(m)){ spdlog::warn("overlay unavailable, keeping vanilla travel");endMap(m);return false; }
-    spdlog::info("session {} Tamriel -> {:X} minutes {:.2f} hour {:.3f}",++serial,id,trip->route.total(),startHour);
-    return true;
+// Leave mounted travel to the game. Only pair a confirmed horse trip with its end event.
+bool onHorse(Player* player){
+    RE::NiPointer<RE::Actor> horse;
+    if(!player||!player->IsOnMount()||!player->GetMount(horse)||!horse)return false;
+    auto race=horse->GetRace();
+    return race&&horseRace(race->GetFormID(),race->formEditorID.c_str());
 }
+using TravelEnd=RE::TESFastTravelEndEvent;
+struct MountedArrival:RE::BSTEventSink<TravelEnd>{
+    Result ProcessEvent(const TravelEnd* event,RE::BSTEventSource<TravelEnd>*)override{
+        std::scoped_lock lock(guard);
+        if(event&&mounted.waiting){
+            cachedDay=gameDay();
+            if(mounted.finish(cachedDay))
+                spdlog::info("mounted fast travel finished at day {:.6f}, cooldown {}h",cachedDay,horseHours);
+        }
+        return Result::kContinue;
+    }
+} mountedArrival;
 void confirm(Confirm* cb,Msg reply){
     std::scoped_lock lock(guard);
+    mounted.waiting=false;horseNoticeUntil={};
     if(static_cast<std::uint8_t>(reply)==1 && cb && cb->mapMenu){
         auto m=cb->mapMenu;
         auto marker=m->mapMarker.get();
         if(marker){
-            spdlog::info("map confirmed {:X}",marker->GetFormID());
-            if(trip || pending || preview(m,marker.get()))reply=Msg::kUnk0;
+            spdlog::info("map confirmed {:X} origin {:X} marker world {:X} parent cell {}",marker->GetFormID(),
+                worldOf(Player::GetSingleton()),worldOf(marker.get()),marker->GetParentCell()!=nullptr);
+            if(isTravelling())reply=Msg::kUnk0;
+            else if(auto player=Player::GetSingleton();inVehicle(player)){
+                if(enabled&&horseHours&&onHorse(player)){
+                    cachedDay=gameDay();
+                    backInGame={};
+                    auto left=mounted.confirm(cachedDay,horseHours);
+                    if(left>0){
+                        reply=Msg::kUnk0;
+                        diagnostic=horseTime(left);
+                        horseNotice=diagnostic;
+                        horseNoticeUntil=Clock::now()+std::chrono::seconds(5);
+                        if(!hudReady)RE::DebugNotification(diagnostic.c_str());
+                        spdlog::info("mounted fast travel blocked, {} game minutes left",left);
+                    }else spdlog::info("mounted fast travel confirmed {:X}",marker->GetFormID());
+                }
+            }else if(beginRoute(marker.get())){
+                project(m,marker.get());
+                reply=Msg::kUnk0;
+            }else if(enabled&&blockFallback){
+                reply=Msg::kUnk0;
+                RE::DebugNotification(diagnostic.c_str());
+            }
+        }else if(enabled&&blockFallback){
+            reject("noAnchor");reply=Msg::kUnk0;
+            RE::DebugNotification(diagnostic.c_str());
         }
     }
     vanillaConfirm(cb,reply);
+    if(trip)cursorHidden(true);
 }
 void animate(Map* m,float dt,std::uint32_t t){
     vanillaAnimate(m,dt,t);
@@ -130,26 +157,45 @@ void animate(Map* m,float dt,std::uint32_t t){
     if(!trip)return;
     auto now=Clock::now();
     auto delta=std::chrono::duration<double>(now-frame).count();frame=now;
-    if(RE::UI::GetSingleton()->IsMenuOpen("MessageBoxMenu"))return;
+    auto ui=RE::UI::GetSingleton();
+    bool paused=ui->IsMenuOpen("MessageBoxMenu")||ui->IsMenuOpen("Console")||smf::blocking();
+    cursorHidden(!paused);
+    if(paused){mapbuttons::remove();return;}
     auto a=std::exchange(input,Action::none);
     auto before=trip->state;
     if(before==Phase::preview && a==Action::accept && !recheck(.5)){
         endMap(m);tell("blocked");return;
     }
+    if(before==Phase::preview&&a==Action::accept){
+        if(followCamera)focusDelay=std::min(.6,trip->cfg.seconds*.1);
+        if(trip->cfg.force==1)forceNext=false;
+        if(trip->cfg.force==2)forceVanilla=false;
+    }
+    auto beat=trip->tales.beat;
     trip->act(a);
-    if(before==Phase::running)trip->advance(delta);
-    if(before!=trip->state){
+    if(before==Phase::running){
+        double wait=std::min(delta,focusDelay);focusDelay-=wait;
+        trip->advance(delta-wait);
+    }
+    if(before!=trip->state||(before==Phase::scene&&beat!=trip->tales.beat)){
+        if(trip->state==Phase::scene&&before==Phase::running){
+            if(trip->tales.active==Tale::flood)bridgeRoute(*trip);
+            spdlog::info("session {} roadside {} at {:.1f} min",serial,taleNames[numberOf(trip->tales.active)],trip->elapsed);
+        }
         armed=now+std::chrono::milliseconds(220);
+        if(trip->state==Phase::choice)spdlog::info("session {} encounter {}/{} {} evade {}%",serial,trip->encountersSeen,trip->cfg.maxEncounters,
+            trip->vanilla?"WETrigger":rb::names[typeIndex(trip->threat)],trip->cfg.avoid);
         spdlog::info("session {} phase {} elapsed {:.2f} count {}",serial,int(trip->state),trip->elapsed,trip->group);
     }
     if(trip->state==Phase::cancelled){endMap(m);return;}
-    if(!draw(m)){endMap(m);tell("failed");return;}
+    follow(m,delta);
+    project(m,nullptr,delta);
     if(auto ticket=trip->take()){
         endMap(m);
-        spdlog::info("stop {} time {:.3f}, bandits {}",ticket->target.node,ticket->target.minutes,ticket->count);
-        if(mode==1){
+        spdlog::info("stop {} time {:.3f}, {} {}, WETrigger {:X}",ticket->target.node,ticket->target.minutes,rb::names[typeIndex(ticket->threat)],ticket->count,ticket->target.trigger);
+        if(simulate){
             auto result=tr("done")+"  "+timeText(startHour*60+ticket->target.minutes)+"  "+
-               (ticket->count?std::to_string(ticket->count)+tr("people"):tr("arrive"));
+               (ticket->target.trigger?tr("vanilla"):(ticket->count?threatText(ticket->threat,ticket->count):tr("arrive")));
             RE::DebugNotification(result.c_str());
         }else if(recheck(.5) && clockAvailable()){
             pending.emplace(*ticket);hideMap();
@@ -172,6 +218,7 @@ Action key(RE::ButtonEvent* b){
         break;
     case RE::INPUT_DEVICE::kMouse:
         if(k==0)return trip->state==Phase::running?Action::stop:Action::accept;
+        if(k==2&&trip->state==Phase::scene)return Action::stop;
         if(k==1)return Action::back;
         break;
     default:break;
@@ -182,9 +229,28 @@ Result controls(RE::MenuControls* self,Events ev,Source* source){
     {
         std::scoped_lock lock(guard);
         auto ui=RE::UI::GetSingleton();
+        if(mounted.arrival>=0)cachedDay=gameDay();
+        // Drop a rejected vanilla request once normal gameplay resumes.
+        // Time spent waiting for a loading screen does not count.
+        if(mounted.waiting&&ui){
+            if(ui->GameIsPaused()||ui->IsMenuOpen(Map::MENU_NAME)||ui->IsMenuOpen("Loading Menu"))backInGame={};
+            else if(backInGame==Clock::time_point{})backInGame=Clock::now();
+            else if(Clock::now()-backInGame>std::chrono::seconds(2))mounted.waiting=false;
+        }
+        if(ev&&*ev&&ui&&ui->IsMenuOpen(Map::MENU_NAME)&&!smf::blocking()){
+            auto& device=mapbuttons::device;
+            for(auto e=ev?*ev:nullptr;e;e=e->next){
+                if(auto b=e->AsButtonEvent();b&&b->IsDown()){
+                    auto d=b->GetDevice();
+                    if(d==RE::INPUT_DEVICE::kGamepad)device.key(true);
+                    if(d==RE::INPUT_DEVICE::kKeyboard||d==RE::INPUT_DEVICE::kMouse)device.key(false);
+                }else if(auto move=e->AsMouseMoveEvent())device.mouse(move->mouseInputX,move->mouseInputY);
+                else if(auto stick=e->AsThumbstickEvent())device.stick(stick->xValue,stick->yValue);
+            }
+        }
         if(trip && ui && ui->IsMenuOpen(Map::MENU_NAME) && !ui->IsMenuOpen("MessageBoxMenu") &&
            !ui->IsMenuOpen("Console")){
-            if(Clock::now()>=armed){
+            if(!smf::blocking()&&Clock::now()>=armed){
                 for(auto e=ev?*ev:nullptr;e&&input==Action::none;e=e->next)
                     if(auto b=e->AsButtonEvent())input=key(b);
             }
@@ -198,8 +264,13 @@ struct Menus: RE::BSTEventSink<RE::MenuOpenCloseEvent>{
     Result ProcessEvent(const RE::MenuOpenCloseEvent* e,RE::BSTEventSource<RE::MenuOpenCloseEvent>*)override{
         std::scoped_lock lock(guard);
         if(e->opening && e->menuName=="Main Menu")discard();
+        if(e->opening && e->menuName==Map::MENU_NAME){
+            mounted.waiting=false;horseNoticeUntil={};
+            auto devices=RE::BSInputDeviceManager::GetSingleton();
+            mapbuttons::device.pad=devices&&devices->IsGamepadEnabled()&&devices->IsGamepadConnected();
+        }
         if(!e->opening && e->menuName==Map::MENU_NAME){
-            trip.reset();input=Action::none;
+            endMap(nullptr);
             if(pending)queueTick();
         }
         return Result::kContinue;
@@ -209,30 +280,49 @@ void message(SKSE::MessagingInterface::Message* msg){
     using M=SKSE::MessagingInterface;
     std::scoped_lock lock(guard);
     if(msg->type==M::kPostLoad){
-        REL::Relocation<uintptr_t> v{RE::VTABLE___FastTravelConfirmCallback[0]};
-        vanillaConfirm=v.write_vfunc(1,confirm);
-    }else if(msg->type==M::kDataLoaded){
-        if(mode){
-            REL::Relocation<uintptr_t> v{RE::VTABLE_MapMenu[0]},u{RE::VTABLE_MenuControls[0]};
-            vanillaAnimate=v.write_vfunc(5,animate);
-            vanillaControls=u.write_vfunc(1,controls);
-            RE::UI::GetSingleton()->AddEventSink(&menus);
-        }
-        if(mode==2)spdlog::info("DataLoaded. Calendar callsites validated: {}",clockAvailable()!=nullptr);
-        else spdlog::info("DataLoaded. No world changes");
+        if(!smf::bind())return;
+        frameworkReady=true;
+        smf::section(("Roads Between/"+tr("generalTab")).c_str(),settingsPage<generalTab>);
+        smf::section(("Roads Between/"+tr("encounterTab")).c_str(),settingsPage<encounterTab>);
+        smf::section(("Roads Between/"+tr("interfaceTab")).c_str(),settingsPage<interfaceTab>);
+        smf::hud(renderTravel);
+        spdlog::info("SKSE Menu Framework registered menu and HUD");
+    }else if(msg->type==M::kDataLoaded && frameworkReady){
+        buildCatalog();
+        clockReady=clockAvailable()!=nullptr;
+        spdlog::info("DataLoaded. Calendar callsites validated: {}",clockReady);
+        if(!mainland.size())diagnostic=tr("noPath");
+        REL::Relocation<uintptr_t> v{RE::VTABLE_MapMenu[0]},u{RE::VTABLE_MenuControls[0]},c{RE::VTABLE___FastTravelConfirmCallback[0]};
+        REL::Relocation<uintptr_t> cursor{RE::VTABLE_CursorMenu[0]};
+        displayCursor=cursor.write_vfunc(6,drawCursor);
+        vanillaAnimate=v.write_vfunc(5,animate);
+        vanillaControls=u.write_vfunc(1,controls);
+        vanillaConfirm=c.write_vfunc(1,confirm);
+        RE::UI::GetSingleton()->AddEventSink(&menus);
+        RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<TravelEnd>(&mountedArrival);
     }else if(msg->type==M::kPreLoadGame || msg->type==M::kNewGame){
         discard();history={};
     }
 }
 void save(Ser* s){
     std::scoped_lock lock(guard);
+    if(prisonerMemory)s->WriteRecord('RBPM',1,prisonerMemory);
     if(history.until>0)s->WriteRecord('RB01',1,history);
+    if(mounted.arrival>=0)s->WriteRecord('RBHC',1,mounted.arrival);
 }
 void load(Ser* s){
     std::scoped_lock lock(guard);
     discard();history={};
     unsigned type,version,length;
     while(s->GetNextRecordInfo(type,version,length)){
+        if(type=='RBPM'&&version==1&&length==sizeof(int)){
+            int choice=0;
+            if(s->ReadRecordData(choice)==sizeof choice&&choice>=-1&&choice<=1)prisonerMemory=choice;
+        }
+        if(type=='RBHC'&&version==1&&length==sizeof(double)){
+            double day=-1;
+            if(s->ReadRecordData(day)==sizeof day&&std::isfinite(day)&&day>=0)mounted.arrival=day;
+        }
         if(type=='RB01'&&version==1&&length==sizeof(History)){
             History h{};
             if(s->ReadRecordData(h)!=sizeof h)continue;
@@ -248,7 +338,7 @@ void load(Ser* s){
 }
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=1;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=11;
     return !skse->IsEditor() && skse->RuntimeVersion()==SKSE::RUNTIME_SSE_1_5_97 &&
         skse->SKSEVersion()==0x02000140;
 }
@@ -261,14 +351,37 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         spdlog::set_default_logger(spdlog::basic_logger_mt("RB",(*folder/"RoadsBetween.log").string(),true));
         spdlog::flush_on(spdlog::level::info);
         auto v=readFile("RoadsBetween.ini");
-        auto number=[&](const char* k,int low,int high){return std::clamp(std::stoi(v.at(k)),low,high);};
-        mode=number("Mode",0,2);probe=number("Probe",0,2);
-        cfg={number("Chance",0,100),number("Avoid",0,100),number("ForceZone",0,gate),double(number("Seconds",6,18))};
-        if(cfg.force && !zone(cfg.force))throw std::runtime_error("ForceZone");
+        if(!std::ifstream("Data/SKSE/Plugins/SKSEMenuFramework.dll",std::ios::binary)){
+            spdlog::error("Required SKSE Menu Framework 3 is missing");return false;
+        }
+        auto number=[&](const char* k,int low,int high,int fallback){
+            if(!v.contains(k))return fallback;
+            try{return std::clamp(std::stoi(v.at(k)),low,high);}catch(...){return fallback;}
+        };
+        enabled=number("Enabled",0,1,1);
+        blockFallback=number("BlockFallback",0,1,1);
+        simulate=number("Version",1,2,1)==2&&number("Mode",1,2,2)==1;
+        seconds=number("Seconds",6,30,12);
+        shortTenths=number("ShortTenths",10,50,15);
+        horseHours=number("HorseCooldownHours",0,336,72);
+        settings.maxEncounters=number("MaxEncounters",0,10,3);
+        settings.gapMinutes=number("EncounterGapMinutes",0,120,15);
+        storiesEnabled=number("RoadStories",0,1,1);
+        settings.stories.chance=number("StoryChance",0,100,18);
+        for(size_t i=1;i<taleNames.size();i++)settings.stories.allow[i]=number(taleNames[i],0,1,1);
+        settings.chance=number("Chance",0,100,10);
+        followCamera=number("FollowCamera",0,1,1);
+        for(size_t i=0;i<rb::names.size();i++)settings.allowed[i]=number(rb::names[i],0,1,1);
+        settings.vanillaChance=number("VanillaChance",0,100,25);
+        encounters=number("Encounters",0,1,1);vanillaEvents=number("Vanilla",0,1,1);
+        showRoute=number("ShowRoute",0,1,1);
+        english=v["Language"]=="en";
         words=readFile("en.txt");
-        if(v.at("Language")=="ko")for(auto& [k,s]:readFile("ko.txt"))words[k]=s;
-        if(!number("Log",0,1))spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between dev 0.1 | SE 1.5.97 SKSE 2.0.20 mode {} probe {}",mode,probe);
+        if(!english)for(auto& [k,s]:readFile("ko.txt"))words[k]=s;
+        reloadStyle();
+        logEnabled=number("Log",0,1,1);
+        if(!logEnabled)spdlog::set_level(spdlog::level::off);
+        spdlog::info("Roads Between 0.9.1 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

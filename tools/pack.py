@@ -17,7 +17,7 @@ def smoke():
     for skse,runtime,editor,expected in [(0x2000140,0x1050610,0,True),(0x2000140,0x1060000,0,False),
             (0x2000130,0x1050610,0,False),(0x2000140,0x1050610,1,False)]:
         assert q(c.byref(Query(skse,runtime,0,editor)),c.byref(info))==expected
-        assert info.name==b'RoadsBetween'
+        assert info.name==b'RoadsBetween' and info.release==11
     print('PASS Windows x64 DLL load + SKSE query, including negative tests')
 def check_translations():
     keys=[]
@@ -28,26 +28,36 @@ def check_translations():
         keys.append(set(kv))
     assert keys[0]==keys[1]
     for path in Path('src').glob('*'):
-        assert set(re.findall(r'(?:tr|tell)\("([a-zA-Z]+)"',path.read_text(encoding='utf8')))<=keys[0]
+        assert set(re.findall(r'(?:tr|tell|range|toggle|edit)\("([a-zA-Z]+)"',path.read_text(encoding='utf8')))<=keys[0]
+    for src in ("stories.hpp","choices.hpp"):
+        required=set(re.findall(r'"([a-zA-Z]+)"',Path('src',src).read_text(encoding='utf8')))
+        assert required<=keys[0],required-keys[0]
 if __name__=='__main__':
     smoke()
     check_translations()
     Path('dist').mkdir(exist_ok=True)
     root='SKSE/Plugins/'
-    archive=Path('dist/RoadsBetween-0.1.0-dev-MO2.zip')
+    skins=[Path("Interface/RoadsBetween/Textures",part+".png") for part in ("Panel","Encounter","Traveller","Progress","Stop")]
+    skins.extend(Path("Interface/RoadsBetween/Textures/Buttons",part+".png") for part in ("KeyE","KeyR","KeyEsc","PadA","PadX","PadB"))
+    assert all(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in skins)
+    archive=Path('dist/RoadsBetween-0.9.1-MO2.zip')
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
         z.write(dll,root+dll.name)
+        for p in skins:z.write(p,p.as_posix())
+        z.write("Interface/RoadsBetween/Travel.ini")
         for name in ['RoadsBetween.ini','ko.txt','en.txt']:
             z.write(Path('data')/name,root+'RoadsBetween/'+name)
-        for name in ['spdlog','rapidcsv','lib']:
+        for name in ['spdlog','rapidcsv','lib','zlib']:
             z.write(Path('build')/name/'LICENSE',root+'RoadsBetween/licenses/'+name+'.txt')
         z.write('README.md',root+'RoadsBetween/README.md')
     with zipfile.ZipFile(archive) as z:
-        assert not z.testzip() and all(n.startswith(root) for n in z.namelist())
+        assert not z.testzip() and all(n.startswith((root,"Interface/RoadsBetween/")) for n in z.namelist())
+        assert not any(n.lower().endswith((".pex",".psc",".esp",".esl",".esm")) for n in z.namelist())
         assert z.read(root+dll.name)==dll.read_bytes()
     print('PASS MO2',archive)
-    source=Path('dist/RoadsBetween-0.1.0-dev-source.zip')
-    files=[Path(n) for n in ['README.md','BUILD.md','.gitignore','CMakeLists.txt','build.cmd']]
+    source=Path('dist/RoadsBetween-0.9.1-source.zip')
+    files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','.gitignore','CMakeLists.txt','build.cmd']]
+    files.extend(skins+[Path("tools/skin.ps1"),Path("tools/buttons.ps1")])
     for directory in ['src','tests','tools','data']:
         files.extend(sorted(p for p in Path(directory).iterdir() if p.is_file() and p.suffix in
                             {'.cpp','.hpp','.py','.ini','.txt','.json'}))

@@ -31,6 +31,7 @@ struct Pending {
 std::optional<Pending> pending;
 bool queued=false;
 void fail(const char* why){
+    diagnostic=tr("failed")+"  "+why;
     spdlog::error("session {} aborted: {}. No retry",serial,why);
     pending.reset();tell("failed");
 }
@@ -60,11 +61,14 @@ bool applyTime(RE::Calendar* c,double before,double minutes){
     auto update=clockAvailable();
     if(!update||!c->timeScale||!(c->GetTimescale()>0))return false;
     auto remaining=*debt;
-    auto seconds=remaining*60/c->GetTimescale();
-    if(!std::isfinite(seconds)||seconds<=0||seconds>86400)return false;
+    auto scale=c->GetTimescale();
+    if(!std::isfinite(scale)||remaining>4*1440)return false;
     auto h=c->GetHour();
     auto expected=later({int(c->GetYear()),int(c->GetMonth()),int(c->GetDay()),h},remaining);
-    update(c,float(seconds));
+    // Cross at most one midnight per calendar update, even on long routes.
+    for(double left=remaining;left>0;left-=720){
+        update(c,float(std::min(left,720.)*60/scale));
+    }
     auto actual=(double(c->GetDaysPassed())-before)*1440;
     auto error=std::remainder((c->GetHour()-h)*60-remaining,1440.);
     spdlog::info("session {} clock {:.6f} -> {:.6f} expected {:.3f} actual {:.3f}",serial,before,c->GetDaysPassed(),minutes,actual);
@@ -85,9 +89,13 @@ void cleanup(){
         history.ids[i]=history.bases[i]=0;
     }
 }
-RE::TESNPC* bandit(int index,unsigned level){
+RE::TESNPC* opponent(Threat kind,int index,unsigned level){
     constexpr unsigned lists[]={0x39cfc,0x3dec8,0x1e770,0x39cfc,0x3dec8};
-    auto l=RE::TESForm::LookupByID<RE::TESLevCharacter>(lists[index]);
+    constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5};
+    auto id=kind==Threat::bandit?lists[index]:species[typeIndex(kind)];
+    auto l=kind==Threat::cultist?
+        RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESLevCharacter>(id,"Dragonborn.esm"):
+        RE::TESForm::LookupByID<RE::TESLevCharacter>(id);
     if(!l)return nullptr;
     RE::BSScrapArray<RE::CALCED_OBJECT> entries;
     l->CalculateCurrentFormList(static_cast<uint16_t>(level),1,entries,0,true);
@@ -95,14 +103,21 @@ RE::TESNPC* bandit(int index,unsigned level){
     return nullptr;
 }
 bool spawnGroup(Player* p,const Arrival& a){
-    auto z=zone(a.target.node);
-    if(!z||a.count<3||a.count>5)return false;
-    const auto spots=a.direction>0?z->north:z->south;
+    int type=typeIndex(a.threat);
+    if(a.endpoint||a.target.trigger||a.count<minGroup[type]||a.count>maxGroup[type])return false;
+    if(a.threat==Threat::cultist||a.threat==Threat::vampire){
+        const auto story=roadStory(p,gameDay());
+        if(a.threat==Threat::cultist?!story.cultists():!story.vampires()){
+            spdlog::info("road encounter cancelled because the story gate changed during load");
+            return true;
+        }
+    }
+    const auto spots=a.spots;
     RE::TESNPC* npc[5]{};
     RE::TESObjectCELL* cells[5]{};
     auto level=p->GetLevel();
     for(int i=0;i<a.count;i++){
-        npc[i]=bandit(i,level);
+        npc[i]=opponent(a.threat,i,level);
         cells[i]=RE::TES::GetSingleton()->GetCell(world(spots[i]));
         if(!npc[i]||!cells[i]||!cells[i]->IsAttached()||distance(position(p),spots[i])<480)return false;
     }
@@ -129,7 +144,43 @@ bool spawnGroup(Player* p,const Arrival& a){
         }
     }
     history.until=RE::Calendar::GetSingleton()->GetDaysPassed()+2./24;
-    tell("spawn");return true;
+    auto notice=tr("ambush")+"  "+threatText(a.threat,a.count);
+    RE::DebugNotification(notice.c_str());return true;
+}
+// Use the actual reference's script. Off is owned by the game; never
+// rearm it or send a second Story Manager event after OnCellLoad.
+bool vanillaEncounter(const Arrival& a){
+    auto ref=lookup(a.target.trigger);
+    if(!validTrigger(ref)||distance(position(ref),a.target.pos)>1800)return false;
+    auto script=triggerScript(ref);
+    if(!script||!script->IsInitialized())return false;
+    if(script->currentState=="Off"){
+        spdlog::info("WETrigger {:X} handled on load or on cooldown",a.target.trigger);
+    }else{
+        RE::BSTSmartPointer<Callback> ignored;
+        if(!VM::GetSingleton()->DispatchMethodCall(script,"StartEncounter",RE::MakeFunctionArguments(),ignored))return false;
+        spdlog::info("WETrigger {:X}: StartEncounter dispatched",a.target.trigger);
+    }
+    history.until=RE::Calendar::GetSingleton()->GetDaysPassed()+2./24;
+    return true;
+}
+bool meetWildlife(Player* p,const Arrival& a){
+    auto npc=RE::TESForm::LookupByID<RE::TESNPC>(a.ledger.meeting==Meeting::hunter?0x4e50a:0xcf89d);
+    if(!npc)return false;
+    for(auto spot:a.spots){
+        auto cell=RE::TES::GetSingleton()->GetCell(world(spot));
+        if(!cell||!cell->IsAttached()||distance(spot,position(p))<480)continue;
+        spot.z+=12;
+        auto yaw=float(std::atan2(p->GetPositionX()-spot.x,p->GetPositionY()-spot.y));
+        auto handle=RE::TESDataHandler::GetSingleton()->CreateReferenceAtLocation(npc,world(spot),
+            {0,0,yaw},cell,p->GetWorldspace(),nullptr,nullptr,RE::ObjectRefHandle(),false,true);
+        auto actor=handle.get();
+        if(!actor||!actor->As<RE::Actor>())return false;
+        history.ids[0]=actor->GetFormID();history.bases[0]=npc->GetFormID();
+        history.until=gameDay()+2./24;
+        return true;
+    }
+    return false;
 }
 void tick(){
     if(!pending)return;
@@ -150,51 +201,68 @@ void tick(){
     if(job.stage==Stage::checking)return;
     if(job.stage==Stage::move){
         if(!recheck(1.5)||!p->GetWorldspace()->persistentCell){fail("departure changed");return;}
+        if(!canPay(p,a.ledger)||!contactValid(a)){fail("supplies or contact unavailable");return;}
         job.before=cal->GetDaysPassed();
-        if(probe==2){
-            if(!applyTime(cal,job.before,a.target.minutes))fail("clock probe");
-            else pending.reset();
-            return;
-        }
         int j=a.target.node;
-        if(j!=river && j!=gate && !safe(j)){fail("invalid stop");return;}
+        if(!a.endpoint&&!a.target.halt&&!safe(j)){fail("invalid stop");return;}
+        // Distant WETriggers can be unavailable until the landing cell attaches.
+        if(a.target.trigger){
+            auto ref=lookup(a.target.trigger);
+            if(ref&&(ref->IsDisabled()||ref->IsDeleted())){fail("inactive WETrigger");return;}
+        }
+        auto w=RE::TESForm::LookupByID<RE::TESWorldSpace>(a.endpoint?arrivalWorld:travelWorld);
+        if(!w||!w->persistentCell||!clockAvailable()){fail("world or clock unavailable");return;}
         Point q=a.target.pos;
-        auto prev=road[std::clamp(j-a.direction,0,gate)];
+        auto prev=a.previous;
         RE::NiPoint3 rot{0,0,float(std::atan2(q.x-prev.x,q.y-prev.y))};
         q.z+=10;
         job.stage=Stage::loading;
         spdlog::info("session {} move once to node {} ({}, {}, {})",serial,j,q.x,q.y,q.z);
-        // Both endpoints have a persistent exterior anchor in Skyrim.esm.
-        if(j==gate||j==river){
-            auto anchor=RE::TESForm::LookupByID<Ref>(j==gate?0xE732C:riverID);
-            if(!anchor||anchor->IsDisabled()||anchor->IsDeleted()||!anchor->GetParentCell()||
-               anchor->GetWorldspace()!=p->GetWorldspace()||distance(position(anchor),a.target.pos)>80){
+        if(a.endpoint){
+            auto anchor=lookup(anchorID);
+            if(!active(anchor)||worldOf(anchor)!=arrivalWorld||distance(position(anchor),a.target.pos)>80){
                 fail("endpoint anchor replaced or missing");return;
             }
-            p->MoveTo(anchor);
-            return;
+            if(anchor->GetParentCell()&&anchor->GetWorldspace()==w){p->MoveTo(anchor);return;}
+            rot=anchor->GetAngle();
         }
         using Move=void(*)(Ref*,const RE::ObjectRefHandle&,RE::TESObjectCELL*,RE::TESWorldSpace*,const RE::NiPoint3&,const RE::NiPoint3&);
         REL::Relocation<Move> move{RE::Offset::TESObjectREFR::MoveTo};
-        auto w=p->GetWorldspace();
         move(p,RE::ObjectRefHandle(),w->persistentCell,w,world(q),rot);
         return;
     }
-    if(p->GetWorldspace()->GetFormID()!=60||p->IsDead()){fail("world or player changed");return;}
+    if(p->IsDead()){fail("player died");return;}
+    if(worldOf(p)!=(a.endpoint?arrivalWorld:travelWorld))return;
     auto cell=p->GetParentCell();
     if(!cell||!cell->IsAttached()||!p->Is3DLoaded())return;
     if(job.stage==Stage::loading){
         if(distance(position(p),a.target.pos)>180||cell!=RE::TES::GetSingleton()->GetCell(world(a.target.pos)))return;
         spdlog::info("arrived at {:X} delta {:.4f} min",cell->GetFormID(),(cal->GetDaysPassed()-job.before)*1440);
-        if(probe==1){pending.reset();return;}
         job.stage=Stage::spawn;
         if(!applyTime(cal,job.before,a.target.minutes)){fail("clock uncertain");return;}
-        if(!a.count){cleanup();pending.reset();return;}
+        if(!canPay(p,a.ledger)){fail("supplies changed while loading");return;}
+        settle(p,a.ledger);
+        if(!a.count&&!a.target.trigger){
+            cleanup();
+            if(a.ledger.meeting==Meeting::hunter||a.ledger.meeting==Meeting::deer){
+                if(!meetWildlife(p,a)){fail("unable to place wildlife or hunter");return;}
+            }else if(a.ledger.actor&&!contactValid(a))tell("movedOn");
+            pending.reset();return;
+        }
         job.spawnAt=now+std::chrono::milliseconds(900);
         return;
     }
     if(now<job.spawnAt||!RE::ControlMap::GetSingleton()->IsMovementControlsEnabled())return;
-    if(distance(position(p),a.target.pos)>430||!spawnGroup(p,a)){fail("spawn validation");return;}
+    if(distance(position(p),a.target.pos)>430){fail("player left encounter point");return;}
+    if(a.target.trigger){
+        if(now-job.spawnAt<std::chrono::seconds(4)){
+            auto ref=lookup(a.target.trigger);
+            auto script=triggerScript(ref);
+            if(!ref||!script||!script->IsInitialized())return;
+        }
+        cleanup();
+        if(!vanillaEncounter(a)){fail("vanilla event unavailable");return;}
+    }else if(!spawnGroup(p,a)){fail("spawn validation");return;}
     pending.reset();
 }
 void queueTick(){

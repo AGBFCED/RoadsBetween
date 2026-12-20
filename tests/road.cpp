@@ -1,4 +1,9 @@
 #include "road.hpp"
+#include "projection.hpp"
+#include "style.hpp"
+#include "prompts.hpp"
+#include "mounted.hpp"
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -21,7 +26,401 @@ Arrival finish(Session& s) {
     s.act(Action::accept);s.advance(120);CHECK(!s.take());
     return *r;
 }
+Session scene(Tale kind){
+    Config c;c.bandits=c.vanilla=false;c.stories.sample=numberOf(kind);c.stories.stock.fill(20);
+    auto s=begin(c);
+    s.route.steps[1].site.camp=true;
+    s.advance(20);
+    CHECK(s.state==Phase::scene&&s.tales.active==kind&&s.encountersSeen==1);
+    return s;
+}
+void storiesTest(){
+    for(int id=1;id<=12;++id){
+        for(auto action:{Action::accept,Action::stop,Action::back})for(bool secret:{false,true}){
+            auto s=scene(Tale(id));s.tales.secret=secret;
+            auto card=s.card();CHECK(card.title&&card.body&&card.first.label);
+            s.act(action);
+            for(int i=0;i<10&&s.state!=Phase::ready;i++){
+                if(s.state==Phase::scene){
+                    CHECK(s.card().body&&s.card().first.available);
+                    s.act(Action::accept);
+                }else{CHECK(s.state==Phase::running);s.advance(120);}
+            }
+            CHECK(s.encountersSeen==1&&s.state==Phase::ready);
+            auto a=finish(s);
+            CHECK(a.ledger.fits(s.cfg.stories.stock)&&a.target.minutes>=60&&!a.target.trigger);
+        }
+        Config c;c.stories.sample=id;c.bandits=c.vanilla=false;
+        Plan shortPath;shortPath.steps={{road[4],0,-1},{road[5],1,-2}};
+        prepareSample(shortPath,c.stories);
+        Session demo(std::move(shortPath),c,42);
+        demo.act(Action::accept);demo.advance(20);
+        CHECK(demo.state==Phase::scene&&demo.tales.active==Tale(id)&&demo.card().body);
+    }
+    {
+        auto s=scene(Tale::cart);
+        s.cfg.stories.stock[iron]=0;CHECK(!s.card().second.available);
+        s.act(Action::stop);CHECK(s.tales.beat==Beat::opening&&s.tales.delay==0);
+        s.cfg.stories.stock[iron]=1;s.act(Action::stop);CHECK(s.tales.delay==5);
+        s.act(Action::accept);s.advance(20);
+        auto a=finish(s);CHECK(a.target.minutes==155&&a.ledger.delta[iron]==-1&&a.ledger.delta[gold]==75);
+        CHECK(!a.ledger.fits(Bag{}));
+        auto cancel=scene(Tale::cart);cancel.act(Action::accept);cancel.act(Action::accept);
+        cancel.act(Action::back);CHECK(cancel.state==Phase::cancelled&&!cancel.take());
+    }
+    {
+        auto s=scene(Tale::stranger);s.tales.secret=true;s.cfg.avoid=100;
+        s.act(Action::stop);CHECK(s.tales.beat==Beat::trap);s.act(Action::accept);
+        auto a=finish(s);CHECK(a.count>=3&&a.count<=5&&a.target.minutes==70);
+        s=scene(Tale::stranger);s.tales.secret=false;s.act(Action::accept);s.act(Action::accept);
+        CHECK(s.tales.warning&&s.tales.ledger.delta[healing]==-1);
+        s.cfg.bandits=true;s.cfg.chance=100;s.act(Action::accept);s.advance(30);
+        CHECK(finish(s).endpoint&&!s.tales.warning);
+        s=scene(Tale::tracks);s.tales.secret=true;s.act(Action::accept);
+        a=finish(s);CHECK(a.threat==Threat::wolf&&a.count==3);
+        s=scene(Tale::tracks);s.tales.secret=false;s.act(Action::accept);
+        CHECK(finish(s).ledger.meeting==Meeting::deer);
+        s=scene(Tale::snow);s.act(Action::accept);s.act(Action::accept);
+        s.act(Action::accept);CHECK(s.tales.ledger.delta[torch]==1&&s.tales.ledger.delta[gold]==-10);
+        s=scene(Tale::snow);s.act(Action::accept);s.act(Action::accept);s.act(Action::stop);
+        CHECK(finish(s).ledger.meeting==Meeting::hunter);
+    }
+    {
+        auto s=scene(Tale::flood);
+        CHECK(!s.card().second.label);s.act(Action::stop);CHECK(s.tales.beat==Beat::opening);
+        s.bypass=s.route;s.bypass->steps.back().minutes+=30;
+        CHECK(s.card().second.minutes==30);s.act(Action::stop);
+        CHECK(s.tales.revision==1&&s.route.total()==180&&!s.bypass);
+        s.act(Action::accept);s.advance(20);CHECK(finish(s).target.minutes==180);
+        s=scene(Tale::ash);s.tales.restAt=2;s.act(Action::stop);
+        CHECK(s.route.steps[2].halt&&s.tales.delay==15);
+        s=scene(Tale::pilgrim);s.cfg.maxEncounters=1;
+        s.act(Action::accept);s.act(Action::accept);s.advance(20);
+        CHECK(s.tales.beat==Beat::reveal&&s.encountersSeen==1&&s.tales.ledger.delta[gold]==0);
+        s.act(Action::accept);s.act(Action::accept);s.advance(20);
+        CHECK(finish(s).ledger.delta[gold]==60);
+        s=scene(Tale::herbs);s.cfg.stories.alchemy=45;s.act(Action::accept);
+        CHECK(s.tales.ledger.delta[pod]==2&&s.tales.ledger.delta[flower]==2);
+        s=scene(Tale::caravan);s.act(Action::stop);
+        CHECK(s.tales.extra(60)==0&&s.tales.extra(85)==6.5&&s.tales.extra(110)==13);
+        s=scene(Tale::caravan);s.route.steps[1].site.merchant=17;s.act(Action::accept);
+        CHECK(finish(s).ledger.actor==17);
+        s=scene(Tale::dragon);s.route.steps[1].site.dragon=123;s.act(Action::back);
+        CHECK(finish(s).ledger.actor==123);
+    }
+    {
+        auto s=scene(Tale::prisoner);
+        auto& r=s.cfg.stories;r.chance=100;r.war=true;r.speech=45;r.allow[numberOf(Tale::checkpoint)]=true;
+        auto& site=s.route.steps[2].site;site.owner=2;site.road=true;site.guard=42;
+        s.act(Action::accept);s.act(Action::accept);s.advance(30);
+        CHECK(s.tales.active==Tale::checkpoint&&s.speechOdds()==50&&s.encountersSeen==2);
+        s.act(Action::accept);CHECK(s.tales.beat==Beat::interview);
+        s.act(Action::stop);auto a=finish(s);
+        CHECK(a.ledger.actor==42&&a.ledger.changed&&!a.ledger.memory);
+    }
+    {
+        Tales t;Site site;JourneyRules r;r.allow.fill(true);
+        auto eligible=[&](Tale kind,int hour){r.start=hour;return t.eligible(kind,r,site,true,0,50);};
+        for(int i=1;i<=12;i++)CHECK(!eligible(Tale(i),7));
+        r.war=r.storm=r.rain=r.clear=r.ash=true;
+        site.road=site.forest=site.marsh=site.pass=site.army=site.isolated=site.grave=site.river=true;
+        site.owner=1;site.dragon=23;site.merchant=12;
+        for(int i=1;i<=12;i++){
+            auto kind=Tale(i);int h=kind==Tale::herbs?23:kind==Tale::pilgrim?18:7;
+            CHECK(eligible(kind,h));r.allow[i]=false;CHECK(!eligible(kind,h));
+            r.allow[i]=true;t.seen[i]=true;CHECK(!eligible(kind,h));t.seen[i]=false;
+        }
+        CHECK(!eligible(Tale::herbs,12)&&!eligible(Tale::cart,23)&&!eligible(Tale::tracks,9));
+        Config c;c.stories=r;c.stories.start=11;c.stories.chance=100;c.stories.ash=false;
+        c.chance=0;c.stories.allow.fill(false);c.stories.allow[numberOf(Tale::cart)]=true;
+        auto s=begin(c);s.route.steps[1].site.road=s.route.steps[2].site.road=true;
+        s.advance(30);CHECK(s.state==Phase::scene);s.act(Action::back);s.advance(30);
+        CHECK(finish(s).endpoint&&s.encountersSeen==1);
+        c.maxEncounters=0;s=begin(c);s.route.steps[1].site=site;s.advance(30);CHECK(finish(s).endpoint);
+        c.maxEncounters=3;c.vanillaChance=100;s=begin(c);s.route.steps[1].trigger=12345;
+        s.route.steps[1].site=site;s.advance(30);CHECK(s.state==Phase::choice&&s.vanilla);
+    }
+    std::puts("PASS 12 roadside stories, 72 paths, short previews, conditions, contact, ledger and delays");
+}
 int main(){
+    storiesTest();
+    {
+        namespace ui=rb::prompts;
+        ui::Device dev;
+        CHECK(!dev.pad);
+        dev.stick(.08f,-.1f);CHECK(!dev.pad);
+        dev.key(true);dev.mouse(0,-1);CHECK(dev.pad);
+        dev.mouse(-6,0);CHECK(!dev.pad);
+        dev.stick(-.75f,0);CHECK(dev.pad);
+        dev.key(false);CHECK(!dev.pad);
+        CHECK(std::string(ui::art[0][ui::confirm].cap)=="E"&&std::string(ui::art[1][ui::cancel].cap)=="B");
+        CHECK(ui::art[0][ui::cancel].frame==1&&ui::art[1][ui::secondary].frame==278);
+        TravelStyle style;
+        std::istringstream source("Width=700\n");
+        CHECK(style.read(source)&&style.gameButtons);
+        style.gameButtons=false;
+        std::istringstream source2("GameButtons=1\n");
+        std::istringstream saved(style.updated(source2));TravelStyle copy;
+        CHECK(copy.read(saved)&&!copy.gameButtons);
+        for(float w:{640.f,1280.f,1920.f,3440.f})for(float h:{480.f,720.f,1080.f,1440.f})
+        for(float scale:{.6f,1.f,1.6f})for(float width:{420.f,700.f,1060.f})for(float dx:{-960.f,0.f,960.f}){
+            style.width=width;style.scale=scale;style.dx=dx;
+            Card c{"title","body",{"show"},{"offer",0,false},{"pass"}};
+            for(auto state:{Phase::preview,Phase::running,Phase::stopPrompt,Phase::choice,Phase::scene}){
+                auto p=ui::layout(style,state,true,c);auto box=ui::panelBox(style,p,w,h);
+                CHECK(box.left>=-.01f&&box.top>=0&&box.left+p.w*box.scale<=w+.01f&&box.top+p.h*box.scale<=h+.01f);
+                CHECK(p.slots[ui::cancel].used());
+                CHECK(p.slots[ui::confirm].used()==(state!=Phase::running));
+                CHECK(p.slots[ui::secondary].used()==(state==Phase::running||state==Phase::scene));
+                if(state==Phase::scene)CHECK(!p.slots[ui::secondary].enabled);
+                for(auto slot:p.slots)if(slot.used())CHECK(slot.x>21&&slot.x+21<p.w&&slot.y>=12&&slot.y+12<p.h);
+            }
+        }
+        CHECK(!ui::layout(style,Phase::running,false,{}).slots[ui::secondary].used());
+        style.hints=false;
+        for(auto slot:ui::layout(style,Phase::preview,true,{}).slots)CHECK(!slot.used());
+        auto sparse=ui::layout(style,Phase::scene,true,{"title","body",{"yes"},{},{"no"}});
+        CHECK(!sparse.slots[ui::secondary].used()&&sparse.slots[ui::cancel].y==116);
+        std::puts("PASS prompt device changes, stick drift, mouse jitter, game-art preference and 2160 layouts");
+    }
+    {
+        TravelStyle preset;
+        std::ifstream file("Interface/RoadsBetween/Travel.ini");
+        CHECK(preset.read(file)&&preset.width==700&&preset.accent==0xff81c6eb);
+        std::istringstream custom("Scale=999\nWidth=-1\nAccent=#FF0022\nShowStops=0\n");
+        CHECK(preset.read(custom)&&preset.scale<=1.61&&preset.width==420&&preset.accent==0xff2200ff&&!preset.stops);
+        CHECK(preset.panelTop(720,105,1)==537&&preset.panelTop(1440,210,2)==1074);
+        CHECK(TravelStyle::hex(preset.accent)=="#FF0022");
+        for(unsigned n=0;n<256;n++){
+            unsigned color=0xe5000000|(n<<16)|((255-n)<<8)|n;
+            CHECK(TravelStyle::withRGB(color,TravelStyle::rgb(color))==color);
+        }
+        preset.panelTint=0x3355aa;preset.iconTint=0xff33ee11;preset.png=false;
+        preset.setOpacity(53);
+        std::istringstream prior("; skin\nScale=130\nPosition=1\nOffsetY=-540\n Text =#FF66FF\n");
+        auto saved=preset.updated(prior);
+        CHECK(saved.find("; skin")!=std::string::npos);
+        std::istringstream fresh(saved);
+        TravelStyle loaded;
+        CHECK(loaded.read(fresh)&&loaded.panelTop(720,105,1)==537&&loaded.opacity()==53);
+        CHECK(!loaded.png&&loaded.panelTint==preset.panelTint&&loaded.iconTint==preset.iconTint);
+        CHECK(loaded.accent==preset.accent&&loaded.cream==preset.cream&&eq(loaded.scale,1.3));
+        std::istringstream bad("Width=not_a_number\n");CHECK(!preset.read(bad));
+        std::puts("PASS Interface preset, color conversion, limits and invalid values");
+    }
+    {
+        using namespace rb::screen;
+        // Reproduce the two visible icons at 00:04.5, including a destination near the panel.
+        Plan route;
+        route.steps={{{28250,-23669,-2355},0,-1},{{26802,-35543,-115},53.25,1},
+                     {{19345,-46707,-133},95.85,-2}};
+        Pins pins{XY{.50f,.50f},XY{.445f,.74f}};
+        std::vector<XY> pts;
+        CHECK(align(route,pins,pts)==Source::icons);
+        CHECK(pts.size()==3&&pts.front().x==.50f&&pts.back().y==.74f);
+        CHECK(pts[1].y>.5f&&pts[1].y<.74f&&pts[1].x>.477f);
+        pts={{.51f,.48f},{.51f,.61f},{.46f,.76f}};
+        CHECK(align(route,pins,pts)==Source::aligned);
+        CHECK(pts.front().x==.50f&&pts.front().y==.50f&&pts.back().x==.445f&&pts.back().y==.74f);
+        pts={{-1,.2f},{.22f,.3f},{1.2f,.8f}};
+        CHECK(align(route,{},pts)==Source::camera&&pts.front().x==-1);
+        float lo,hi;
+        CHECK(clip({-1,.4f},{3,.4f},lo,hi)&&lo==.25f&&hi==.5f);
+        CHECK(!clip({.4f,2},{.8f,3},lo,hi));
+        CHECK(clip({.5f,2},{.5f,0},lo,hi)&&lo==.5f&&hi==1);
+        CHECK(align(route,pins,pts)==Source::icons&&pts.back().x==.445f);
+        pts.clear();CHECK(align(route,{},pts)==Source::none&&pts.empty());
+        std::puts("PASS map pins, camera alignment, icon-only and clipped paths");
+    }
+    {
+        using namespace rb::screen;
+        // Mimic very long map travel while an endpoint crosses behind the camera.
+        Plan path;
+        std::vector<XY> raw;
+        for(int i=0;i<1292;i++){
+            path.steps.push_back({{double(405*i),0,0},double(i),-1});
+            raw.push_back({(i-640)*.003f+.5f,.5f});
+        }
+        raw[0]=missing;raw[1]=missing;raw[1280]={99,99};raw[640]=missing;
+        Tracking filter;
+        auto frame=raw;
+        CHECK(stabilize(path,{},frame,filter,.016,nullptr)==Source::partial);
+        CHECK(frame.size()==1292&&eq(frame[640].x,.5)&&eq(frame[640].y,.5));
+        CHECK(!usable(frame[0])&&usable(frame[1280]));
+        float lo=0,hi=0;
+        CHECK(!clip(frame[1],frame[2],lo,hi)&&clip(frame[640],frame[641],lo,hi));
+        std::vector<XY> empty;
+        CHECK(stabilize(path,{},empty,filter,.1,&frame)==Source::held&&empty.size()==1292);
+        empty.clear();
+        CHECK(stabilize(path,{},empty,filter,.3,&frame)==Source::none&&empty.empty());
+        filter={};
+        std::vector<XY> test{{.49f,.50f},{.55f,.6f},{.58f,.66f},{.6f,.7f}};
+        auto base=fixture();
+        auto first=test;
+        CHECK(stabilize(base,{XY{.50f,.50f},{}},first,filter,.016,nullptr)==Source::aligned);
+        auto shifted=test;
+        CHECK(stabilize(base,{},shifted,filter,.016,&first)==Source::camera);
+        CHECK(shifted[0].x>.497f&&shifted[0].x<.5f&&shifted[1].x==test[1].x);
+        auto erroneous=test;
+        CHECK(align(base,{XY{.05f,.01f},{}},erroneous)==Source::aligned&&erroneous.front().x==test.front().x);
+        CHECK(distance(focus(base,0,12),base.steps.front().pos)==0);
+        CHECK(distance(focus(base,60,12),base.at(60))<=320.01);
+        CHECK(distance(focus(base,150,12),base.steps.back().pos)<.001);
+        std::puts("PASS 1292-point partial projection, missing frames, pin filtering and camera tracking");
+    }
+    {
+        RoadStory rules;
+        CHECK(!rules.vampires()&&!rules.cultists());
+        rules.enabled=true;rules.voiceStage=159;rules.miraakStage=0;
+        rules.level=25;rules.cultistChance=100;
+        CHECK(!rules.cultists());
+        rules.voiceStage=160;CHECK(rules.cultists());
+        rules.level=24;CHECK(!rules.cultists());
+        rules.island=true;CHECK(rules.cultists());
+        rules.miraakStage=550;CHECK(!rules.cultists());
+        rules.miraakStage=549;rules.cultistChance=0;CHECK(!rules.cultists());
+        rules.cultistChance=100;CHECK(rules.cultists());
+        rules.today=200;rules.nextSpecial=199;rules.harkonAlive=true;
+        CHECK(!rules.vampires());
+        rules.hunter=true;CHECK(rules.vampires());
+        rules.nextSpecial=200;CHECK(!rules.vampires());
+        rules.today=200.01;CHECK(rules.vampires());
+        rules.harkonAlive=false;CHECK(!rules.vampires());
+        rules.enabled=false;CHECK(!rules.cultists()&&!rules.vampires());
+        Config cfg;cfg.chance=100;cfg.allowed.fill(false);
+        cfg.allowed[typeIndex(Threat::cultist)]=cfg.allowed[typeIndex(Threat::vampire)]=true;
+        auto locked=cfg;locked.filterStory(rules);
+        auto none=begin(locked);none.advance(60);CHECK(finish(none).endpoint);
+        rules.enabled=true;auto cult=cfg;cult.filterStory(rules);
+        auto one=begin(cult);one.advance(60);CHECK(one.state==Phase::choice&&one.threat==Threat::cultist);
+        rules.harkonAlive=true;rules.miraakStage=550;cfg.filterStory(rules);
+        auto two=begin(cfg);two.advance(60);CHECK(two.state==Phase::choice&&two.threat==Threat::vampire);
+        std::puts("PASS DLC2WE09 and DLC1WE07 story gates, locked selection, and eligible pools");
+    }
+    {
+        CHECK(horseRace(0x131fd,"")&&horseRace(0xde505,"")&&horseRace(123,"ModHorseRace"));
+        CHECK(!horseRace(123,"DragonRace")&&!horseRace(123,""));
+        MountedCooldown horse;
+        CHECK(!horse.finish(10)&&horse.remaining(10,72)==0);
+        CHECK(!horse.confirm(10,72)&&horse.waiting&&horse.arrival<0);
+        horse.waiting=false; // interrupted trip, no end event
+        CHECK(!horse.finish(10.1)&&!horse.remaining(10.25,72));
+        CHECK(!horse.confirm(10.25,72)&&horse.finish(10.5));
+        CHECK(!horse.finish(10.6)&&horse.arrival==10.5);
+        CHECK(horse.confirm(10.5,72)==4320&&!horse.waiting);
+        CHECK(horse.remaining(11.5,72)==2880&&horse.remaining(11.5,24)==0);
+        CHECK(!horse.confirm(11.5,0)&&!horse.waiting);
+        MountedCooldown loaded{horse.arrival};
+        CHECK(!loaded.waiting&&loaded.confirm(13.5-1./1440,72)==1);
+        CHECK(!loaded.confirm(13.5,72)&&loaded.finish(13.75));
+        CHECK(loaded.remaining(13.75,72)==4320);
+        std::puts("PASS mounted arrival, cancellation, save timestamp, 72h boundary and disabled setting");
+    }
+    {
+        Plan p;
+        p.steps={{road[river],0,river},{road[17],10,17},{road[30],12,30,true,true,11},
+                 {road[30],25,30,true,true,12},{road[36],42,36},
+                 {road[45],60,45,true,true,13},{road[gate],80,gate}};
+        for(int cap:{0,1,2,3,10})for(int hz:{0,30,144}){
+            Config c{100,100,0,6,100};c.maxEncounters=cap;
+            Session s(p,c,42);s.act(Action::accept);
+            int seen=0;
+            const double expected[]={10,25,42,60};
+            while(s.state==Phase::running){
+                s.advance(hz?1./hz:60.);
+                if(s.state!=Phase::choice)continue;
+                CHECK(seen<4&&s.elapsed==expected[seen]&&s.encountersSeen==seen+1);
+                CHECK(s.vanilla==(seen%2==1));
+                CHECK(s.vanilla?s.group==0:s.group>=3);
+                ++seen;s.act(Action::back);
+            }
+            auto ticket=finish(s);
+            CHECK(seen==std::min(4,cap)&&ticket.endpoint&&!ticket.count&&!ticket.target.trigger);
+        }
+        Config c{100,100,0,6,100};c.gapMinutes=0;
+        Session fight(p,c,42);fight.act(Action::accept);fight.advance(20);fight.act(Action::back);
+        fight.advance(20);CHECK(fight.vanilla&&fight.elapsed==12);
+        fight.cfg.avoid=0;fight.act(Action::back);auto event=finish(fight);
+        CHECK(!event.endpoint&&!event.count&&event.target.trigger==11);
+        c.force=2;
+        Session ambush(p,c,42);ambush.act(Action::accept);ambush.advance(20);
+        CHECK(ambush.vanilla&&ambush.elapsed==12&&ambush.cfg.force==0);
+        ambush.act(Action::back);ambush.cfg.vanillaChance=0;ambush.advance(20);
+        CHECK(!ambush.vanilla&&ambush.elapsed==42);
+        ambush.act(Action::accept);auto ticket=finish(ambush);
+        CHECK(ticket.count>=3&&!ticket.target.trigger&&ticket.target.node==36);
+        c.force=1;c.bandits=false;c.vanilla=false;c.allowed.fill(false);
+        Session once(p,c,42);once.act(Action::accept);once.advance(20);
+        CHECK(once.group>=3&&once.elapsed==10);
+        once.act(Action::back);once.advance(20);CHECK(finish(once).endpoint);
+        std::puts("PASS mixed encounter limits, gap, evasion, failure, forced event and frame rates");
+    }
+    auto bound=fixture();
+    bindEvents(bound,{{0xdc3bd,road[17]},{99,{0,0,0}}});
+    CHECK(bound.steps[1].trigger==0xdc3bd&&bound.steps[2].trigger==0);
+    for(int avoid:{0,100})for(auto action:{Action::accept,Action::back}){
+        Session s(bound,{100,avoid,2,6},1);s.cfg.maxEncounters=1;
+        s.act(Action::accept);s.advance(60);
+        CHECK(s.state==Phase::choice&&s.vanilla&&!s.group);
+        s.act(action);s.advance(60);
+        auto a=finish(s);
+        CHECK(!a.count);
+        if(action==Action::accept||avoid==0)CHECK(a.target.trigger==0xdc3bd&&a.target.minutes==60);
+        else CHECK(!a.target.trigger&&a.endpoint&&a.target.minutes==150);
+    }
+    CHECK(evasion(-20)==0&&evasion(31)==31&&evasion(94)==94&&evasion(95)==95&&evasion(100)==95&&evasion(125)==95);
+    for(bool useVanilla:{false,true}){
+        int avoided=0;
+        for(unsigned i=0;i<10000;i++){
+            Session s(bound,{100,evasion(100),useVanilla?2:1,6},i);
+            s.act(Action::accept);s.advance(6);CHECK(s.state==Phase::choice);
+            s.act(Action::back);
+            if(s.state==Phase::running)avoided++;
+        }
+        CHECK(avoided>9350&&avoided<9650);
+        std::printf("PASS Sneak 100, %s: %d/10000 evaded\n",useVanilla?"vanilla":"ambush",avoided);
+    }
+    for(int i=0;i<6;i++)for(unsigned seed=1;seed<=25;seed++){
+        Config cfg{100,0,0,12};
+        cfg.allowed.fill(false);cfg.allowed[i]=true;
+        auto s=begin(cfg,seed);s.advance(60);
+        CHECK(s.state==Phase::choice&&typeIndex(s.threat)==i);
+        s.act(Action::back);auto a=finish(s);
+        CHECK(typeIndex(a.threat)==i&&a.count>=minGroup[i]&&a.count<=maxGroup[i]);
+    }
+    for(double minutes:{1.,30.,60.,120.,240.,600.}){
+        auto path=fixture();
+        for(auto& step:path.steps)step.minutes*=minutes/150;
+        Config cfg;cfg.bandits=cfg.vanilla=false;
+        cfg.seconds=animationSeconds(path.total(),12,15);
+        CHECK(eq(cfg.seconds,std::clamp(minutes/20,1.5,12.)));
+        Session s(path,cfg,42);s.act(Action::accept);s.advance(cfg.seconds/2);
+        CHECK(eq(s.elapsed,minutes/2));
+        s.advance(cfg.seconds/2);
+        CHECK(eq(finish(s).target.minutes,minutes));
+    }
+    CHECK(eq(animationSeconds(1,6,25),2.5)&&eq(animationSeconds(120,6,10),3));
+    {
+        auto delta=screen::pan({.6f,.4f},{.61f,.4f},{.6f,.39f},.016);
+        CHECK(delta.x>0&&delta.y>0);
+        CHECK(screen::pan({.5f,.5f},{.55f,.5f},{.5f,.44f},.1).x==0);
+        CHECK(screen::pan({0,0},{0,0},{0,0},.03).x==0);
+        auto sample=[](double t,float clip){
+            std::vector<float> starts;
+            screen::dashes(0,100,t,10,clip,1,[&](float a,float b){
+                CHECK(a<b&&a>=clip);
+                if(a>.5f)starts.push_back(a);
+            });
+            return starts;
+        };
+        CHECK(sample(0,0).size()==4&&sample(0,0)==sample(28,.31f));
+    }
+    std::puts("PASS Sneak (vanilla and attacks), 6 enemy pools, distance-based playback, camera pan and fixed dashes");
+    Session forced(bound,{0,50,1,6},1);
+    forced.act(Action::accept);forced.advance(60);forced.act(Action::accept);
+    auto f=finish(forced);CHECK(!f.target.trigger&&f.count>=3);
+    Session off(bound,{100,0,0,6,100,false,false},1);
+    off.act(Action::accept);off.advance(60);CHECK(finish(off).endpoint);
     double base=15*60+10;
     auto normal=begin({0,50,0,12});
     normal.advance(20);
@@ -29,7 +428,7 @@ int main(){
     CHECK(n.count==0 && clockMinute(base+n.target.minutes)==17*60+40);
     for(int avoid:{0,100}){
         for(auto choice:{Action::accept,Action::back}){
-            auto s=begin({100,avoid,17,6});
+            auto s=begin({100,avoid,17,6});s.cfg.maxEncounters=1;
             s.advance(50);
             CHECK(s.state==Phase::choice&&s.elapsed==60);
             CHECK(distance(s.route.at(s.elapsed),road[17])<.01);
@@ -54,6 +453,8 @@ int main(){
     auto midnight=later({201,11,31,23.5},90);
     CHECK(midnight.day==1&&midnight.month==0&&midnight.year==202&&midnight.hour==1);
     CHECK(later({201,1,28,23.5},90).month==2);
+    auto longTrip=later({201,11,31,22.},2*1440+180);
+    CHECK(longTrip.year==202&&longTrip.month==0&&longTrip.day==3&&longTrip.hour==1);
     CHECK(clockMinute(23*60+30+90)==60);
     CHECK(*timeDebt(0,150)==150&&*timeDebt(.5,60)==59.5);
     CHECK(*timeDebt(150,150)==0&&!timeDebt(70,150)&&!timeDebt(-3,150)&&!timeDebt(200,150));

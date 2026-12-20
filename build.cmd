@@ -4,6 +4,12 @@ cd /d "%~dp0"
 if not defined VSINSTALLDIR call "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 python tools\validate.py || exit /b 1
 where.exe cmake || exit /b 1
+if not exist build\inflate.lib (
+ pushd build
+ cl /nologo /O2 /MD /TC /c zlib\adler32.c zlib\crc32.c zlib\inffast.c zlib\inflate.c zlib\inftrees.c zlib\uncompr.c zlib\zutil.c || exit /b 1
+ lib /nologo /OUT:inflate.lib adler32.obj crc32.obj inffast.obj inflate.obj inftrees.obj uncompr.obj zutil.obj || exit /b 1
+ popd
+)
 if not exist build\prefix\lib\cmake\spdlog\spdlogConfig.cmake (
  cmake -S build/spdlog -B build/logvs -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DSPDLOG_BUILD_EXAMPLE=OFF -DCMAKE_INSTALL_PREFIX=build/prefix || exit /b 1
  cmake --build build/logvs --target install --config Release -j 5 || exit /b 1

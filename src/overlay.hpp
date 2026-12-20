@@ -1,140 +1,529 @@
-using G=RE::GFxValue;
-struct XY {double x,y;};
 std::string timeText(double minute){
     int t=clockMinute(minute);
     return std::format("{:02}:{:02}",t/60,t%60);
 }
-bool invoke(G& g,const char* fn,std::initializer_list<G> args) {
-    return g.Invoke(fn,nullptr,args.begin(),uint32_t(args.size()));
+// Only the game thread reads the map movie and the camera. The HUD gets a snapshot.
+struct HudTrip {
+    std::uint64_t id;
+    Plan route;
+    Config cfg;
+    std::string from,to;
+    double hour;
+    bool previewOnly;
+    int revision;
+};
+struct HudFrame {
+    std::shared_ptr<const HudTrip> journey;
+    std::vector<smf::Vec> points;
+    Phase state;
+    double elapsed;
+    size_t last;
+    bool vanilla;
+    Threat threat;
+    int group;
+    Card card;
+    double passed,eta,stopExtra;
+    int bounty;
+    bool pad=false,gameArt=false;
+    prompts::Layout keys{};
+};
+std::atomic<std::shared_ptr<const HudFrame>> currentHud;
+screen::Tracking tracking;
+Clock::time_point horseNoticeUntil{};
+std::string horseNotice;
+void clearHud(){
+    currentHud.store(nullptr);
+    tracking={};
 }
-void removeOverlay(Map* m){
-    G g;
-    if(m->uiMovie&&m->uiMovie->GetVariable(&g,"_root.rbTravel")&&g.IsDisplayObject())
-        g.Invoke("removeMovieClip");
+namespace mapui {
+using Value=RE::GFxValue;
+int targetIndex=-1,playerIndex=-1;
+std::string targetLabel;
+int lastSource=-1;
+bool get(const Value& val,const char* name,Value& out){
+    return val.IsObject() && val.GetMember(name,&out);
+}
+float number(const Value& val,const char* name,float fallback=0){
+    Value v;
+    return get(val,name,v)&&v.IsNumber()&&std::isfinite(v.GetNumber())?float(v.GetNumber()):fallback;
+}
+bool matches(const Value& marker){
+    Value name;
+    return !targetLabel.empty()&&get(marker,"label",name)&&name.IsString()&&name.GetString()&&targetLabel==name.GetString();
+}
+screen::Pins read(Map* m,bool initial){
+    screen::Pins pins;
+    Value map;
+    if(!m->uiMovie||!m->uiMovie->GetVariable(&map,"_root.WorldMap")||!map.IsObject())return pins;
+    auto w=number(map,"_mapWidth"),h=number(map,"_mapHeight");
+    if(!(w>0&&h>0&&w/h>.1f&&w/h<16))return pins;
+    pins.aspect=w/h;
+    auto pin=[&](const Value& obj)->std::optional<screen::XY>{
+        Value visible;
+        if(get(obj,"_visible",visible)&&visible.IsBool()&&!visible.GetBool())return {};
+        Value::DisplayInfo display;
+        screen::XY p{};
+        if(obj.IsDisplayObject()&&obj.GetDisplayInfo(&display))
+            p={float(display.GetX())/w,float(display.GetY())/h};
+        else p={number(obj,"_x",-w)/w,number(obj,"_y",-h)/h};
+        if(!screen::visible(p))return {};
+        return p;
+    };
+    Value player,holder;
+    if(get(map,"YouAreHereMarker",player)&&get(player,"_parent",holder))
+        pins.start=pin(holder);
+    Value list;
+    if(!get(map,"_markerList",list)||!list.IsArray())return pins;
+    auto count=list.GetArraySize();
+    if(!pins.start){
+        auto type=number(map,"PlayerLocationMarkerType",-1);
+        auto readPlayer=[&](unsigned index){
+            Value obj;
+            if(index>=count||!list.GetElement(index,&obj)||number(obj,"markerType",-2)!=type)return false;
+            playerIndex=int(index);pins.start=pin(obj);
+            return true;
+        };
+        if(type>=0 && playerIndex!=-2 && !readPlayer(unsigned(playerIndex))){
+            playerIndex=-2;
+            for(unsigned i=0;i<count;i++)if(readPlayer(i))break;
+        }
+    }
+    auto readIndex=[&](unsigned index){
+        Value obj;
+        if(index>=count||!list.GetElement(index,&obj)||!matches(obj))return false;
+        targetIndex=int(index);
+        pins.end=pin(obj);
+        return true;
+    };
+    if(targetIndex>=0&&readIndex(unsigned(targetIndex)))return pins;
+    // The selection gets cleared after the vanilla confirmation callback.
+    Value selected;
+    if(get(map,"_selectedMarker",selected)&&matches(selected)){
+        auto index=number(selected,"index",-1);
+        if(index>=0&&index<count&&readIndex(unsigned(index)))return pins;
+        pins.end=pin(selected);
+    }
+    if(initial||targetIndex==-1){
+        targetIndex=-2;
+        for(unsigned i=0;i<count;i++)if(readIndex(i)&&pins.end)break;
+    }
+    return pins;
+}
+RE::NiCamera* findCamera(RE::NiNode* root,int depth=0){
+    if(!root||depth>3)return nullptr;
+    for(auto& child:root->GetChildren())if(child)
+        if(auto c=netimmerse_cast<RE::NiCamera*>(child.get()))return c;
+    for(auto& child:root->GetChildren())if(child)
+        if(auto c=findCamera(child->AsNode(),depth+1))return c;
+    return nullptr;
+}
+}
+#include "mapbuttons.hpp"
+// Suppress the cursor's draw call, including replacement CursorMenu movies.
+// Never force visibility on exit or touch Windows' shared ShowCursor counter.
+std::atomic<bool> hidCursor=false;
+void cursorHidden(bool hide){
+    if(!hide&&!hidCursor.exchange(false))return;
+    if(hide)hidCursor.store(true);
+    static RE::GPtr<RE::GFxMovieView> hidden;
+    auto ui=RE::UI::GetSingleton();
+    auto menu=ui?ui->GetMenu<RE::CursorMenu>():nullptr;
+    auto movie=menu?menu->uiMovie.get():nullptr;
+    // Only restore a movie we actually hid. A replacement menu owns its own state.
+    if(hidden.get()!=movie)hidden=nullptr;
+    if(!movie)return;
+    if(hide&&movie->GetVisible()){
+        hidden=menu->uiMovie;
+        movie->SetVisible(false);
+    }else if(!hide&&hidden){
+        movie->SetVisible(true);
+        hidden=nullptr;
+    }
+}
+void drawCursor(RE::CursorMenu*);
+REL::Relocation<decltype(drawCursor)> displayCursor;
+void drawCursor(RE::CursorMenu* menu){
+    if(!hidCursor.load())displayCursor(menu);
+}
+double focusDelay=0;
+int cameraReport=-1;
+void follow(Map* m,double dt){
+    if(!followCamera||!trip||trip->state==Phase::preview||trip->state==Phase::ready)return;
+    auto& cam=m->camera;
+    auto current=cam.currentState.get();
+    if(!current)return;
+    auto state=skyrim_cast<RE::MapCameraStates::World*>(current);
+    if(!state)return;
+    auto eye=mapui::findCamera(cam.cameraRoot.get());
+    if(!eye)return;
+    auto sample=[&](Point pt,screen::XY& result){
+        float x=0,y=0,z=0;
+        if(!RE::NiCamera::WorldPtToScreenPt3(eye->worldToCam,eye->port,world(pt),x,y,z,1e-5f))return false;
+        result={x,1-y};return screen::usable(result);
+    };
+    auto q=screen::focus(trip->route,trip->elapsed,trip->cfg.seconds);
+    screen::XY center,east,north;
+    if(!sample(q,center)||!sample({q.x+1024,q.y,q.z},east)||!sample({q.x,q.y+1024,q.z},north))return;
+    auto shift=screen::pan(center,east,north,dt);
+    int progress=int(4*trip->elapsed/trip->route.total());
+    if(cameraReport!=progress){
+        cameraReport=progress;
+        spdlog::info("session {} follow {}% icon {:.3f},{:.3f} pan {:.1f},{:.1f} cursor hidden {}",
+            serial,progress*25,center.x,center.y,shift.x,shift.y,hidCursor.load());
+    }
+    // Let the map keep its own zoom, rotation, terrain height and world bounds.
+    state->currentPosition.x+=shift.x;
+    state->currentPosition.y+=shift.y;
+}
+void project(Map* m,Ref* initial=nullptr,double dt=0){
+    if(!trip)return;
+    auto previous=currentHud.load();
+    auto next=std::make_shared<HudFrame>();
+    if(initial||!previous||previous->journey->id!=serial){
+        previous.reset();clearHud();focusDelay=0;cameraReport=-1;
+        next->journey=std::make_shared<HudTrip>(HudTrip{serial,trip->route,trip->cfg,sourceName,destination,startHour,simulate,trip->tales.revision});
+    }else if(previous->journey->revision!=trip->tales.revision){
+        next->journey=std::make_shared<HudTrip>(HudTrip{serial,trip->route,trip->cfg,sourceName,destination,startHour,simulate,trip->tales.revision});
+        previous.reset();tracking={};
+    }else next->journey=previous->journey;
+    next->passed=trip->elapsed+trip->tales.extra(trip->elapsed);
+    next->eta=trip->route.total()+trip->tales.delay;
+    next->stopExtra=trip->tales.extra(trip->route.steps[trip->last].minutes);
+    if(trip->state==Phase::scene){
+        next->card=trip->card();
+        next->bounty=trip->tales.active==Tale::checkpoint?trip->route.steps[trip->last].site.bounty:0;
+    }
+    next->state=trip->state;next->elapsed=trip->elapsed;next->last=trip->last;
+    next->vanilla=trip->vanilla;next->threat=trip->threat;next->group=trip->group;
+    next->pad=mapbuttons::device.pad;
+    next->keys=prompts::layout(style,next->state,next->last!=0,next->card);
+    next->gameArt=mapbuttons::sync(m,next->keys,next->pad);
+    if(!showRoute){currentHud.store(next);return;}
+    auto& projected=next->points;
+    if(initial){
+        auto data=initial->extraList.GetByType<RE::ExtraMapMarker>();
+        auto name=data&&data->mapData?data->mapData->locationName.GetFullName():nullptr;
+        mapui::targetLabel=name?name:"";
+        mapui::targetIndex=mapui::playerIndex=-1;mapui::lastSource=-1;
+    }
+    auto pins=mapui::read(m,initial!=nullptr);
+    auto& path=trip->route;
+    if(auto camera=mapui::findCamera(m->camera.cameraRoot.get())){
+        projected.reserve(path.steps.size());
+        for(auto& s:path.steps){
+            float x,y,z;
+            if(!RE::NiCamera::WorldPtToScreenPt3(camera->worldToCam,camera->port,world(s.pos),x,y,z,1e-5f)){
+                projected.push_back(screen::missing);continue;
+            }
+            projected.push_back({x,1-y});
+        }
+    }
+    auto mode=screen::stabilize(path,pins,projected,tracking,dt,previous?&previous->points:nullptr);
+    currentHud.store(next);
+    if(int(mode)!=mapui::lastSource){
+        mapui::lastSource=int(mode);
+        const char* names[]={"unavailable","camera","aligned","icons","partial","held"};
+        spdlog::info("session {} map {} player={} destination={} points={}",serial,names[int(mode)],pins.start.has_value(),pins.end.has_value(),projected.size());
+    }
+}
+namespace hud {
+using smf::Vec;
+constexpr unsigned shadow=0xe51a1611;
+const unsigned &gold=style.accent,&cream=style.cream,&muted=style.muted;
+enum Image { panelSkin,eventSkin,travellerSkin,stopSkin,progressSkin };
+constexpr const char* files[]={"Panel","Encounter","Traveller","Stop","Progress"};
+std::array<void*,std::size(files)+6> textures{};
+void loadImages(){
+    if(!smf::refreshTextures)return;
+    smf::refreshTextures=false;
+    if(!smf::loadTexture||!smf::drawImage||!smf::disposeTexture)return;
+    for(size_t i=0;i<textures.size();i++){
+        auto name=i<std::size(files)?std::string(files[i]):
+            std::string("Buttons/")+prompts::art[(i-std::size(files))/3][(i-std::size(files))%3].file;
+        auto path=std::string("Data/Interface/RoadsBetween/Textures/")+name+".png";
+        if(textures[i])smf::disposeTexture(path.c_str());
+        textures[i]=nullptr;
+        if(!style.png||!std::ifstream(path,std::ios::binary))continue;
+        Vec size{};
+        textures[i]=smf::loadTexture(path.c_str(),&size);
+        spdlog::info("UI {}: {}",name,textures[i]?"PNG":"fallback");
+    }
 }
 struct Board {
-    G clip;
-    double w,h,x,y,scale;
-    RE::NiCamera* camera=nullptr;
-    bool inset=false;
-    bool open(Map* m){
-        auto movie=m->uiMovie.get();
-        if(!movie)return false;
-        auto r=movie->GetVisibleFrameRect();
-        w=r.right-r.left;h=r.bottom-r.top;x=r.left;y=r.top;
-        if(w<500||h<300||w>7000||h>4000)return false;
-        scale=std::min(w/1280,h/720);
-        G root;
-        if(!movie->GetVariable(&root,"_root")||!root.IsDisplayObject())return false;
-        if(!root.GetMember("rbTravel",&clip)||!clip.IsDisplayObject()){
-            if(!root.CreateEmptyMovieClip(&clip,"rbTravel",9017))return false;
-        }
-        if(!clip.Invoke("clear"))return false;
-        auto node=m->camera.cameraRoot.get();
-        if(node)for(auto& child:node->GetChildren()){
-            if(child && (camera=netimmerse_cast<RE::NiCamera*>(child.get())))break;
-        }
+    void* draw;
+    float x,y,w,h,k;
+    bool picture(Image id,Vec a,Vec b,unsigned tint=0xffffffff){
+        if(!textures[id])return false;
+        smf::drawImage(draw,textures[id],a,b,{0,0},{1,1},tint);
         return true;
     }
-    XY project(Point p){
-        if(camera&&!inset){
-            float a=0,b=0,c=0;
-            if(RE::NiCamera::WorldPtToScreenPt3(camera->worldToCam,camera->port,world(p),a,b,c,1e-5f)
-                &&std::isfinite(a)&&std::isfinite(b))return {x+a*w,y+(1-b)*h};
-            return {-10000,-10000};
+    bool icon(Image id,Vec p,float radius){
+        float r=radius*k;
+        return picture(id,{p.x-r,p.y-r},{p.x+r,p.y+r},style.iconTint);
+    }
+    void bar(Vec a,Vec b,unsigned c,float thickness){smf::line(draw,a,b,c,thickness*k);}
+    void dot(Vec a,float r,unsigned c){
+        smf::circle(draw,a,(r+1.6f)*k,shadow,16);smf::circle(draw,a,r*k,c,16);
+    }
+    void box(Vec a,Vec b){smf::rect(draw,a,b,style.bg,6*k,0);}
+    void label(float mid,float top,float size,float width,const std::string& str,unsigned color){
+        Vec dim{};
+        smf::measure(&dim,str.c_str(),nullptr,false,-1);
+        if(dim.x<=0)return;
+        float ratio=std::min(size*k/smf::fontSize(),width/dim.x);
+        smf::drawText(draw,nullptr,smf::fontSize()*ratio,{mid-dim.x*ratio/2,top},color,str.c_str(),nullptr,0,nullptr);
+    }
+    void route(const HudFrame& s){
+        const auto& projected=s.points;
+        const auto& path=s.journey->route.steps;
+        static std::uint64_t dashSession=0;
+        static double dashPeriod=0;
+        if(dashSession!=s.journey->id){dashPeriod=0;dashSession=s.journey->id;}
+        if(projected.size()!=path.size())return;
+        auto pixel=[&](Vec p){return Vec{x+w*p.x,y+h*p.y};};
+        Vec now=projected.front();
+        if(dashPeriod<=0){
+            double length=0;
+            for(size_t i=1;i<projected.size();i++){
+                if(!screen::usable(projected[i-1])||!screen::usable(projected[i]))continue;
+                auto a=pixel(projected[i-1]),b=pixel(projected[i]);
+                length+=std::hypot(a.x-b.x,a.y-b.y)/k;
+            }
+            if(length<1)return;
+            dashPeriod=s.journey->route.total()/std::clamp(length/11.,1.,4096.);
         }
-        return {x+150*scale+(p.x-25000)*.008*scale,y+h*.43-(p.y+24600)*.008*scale};
-    }
-    void line(XY a,XY b,double width,unsigned color,int alpha=100){
-        invoke(clip,"lineStyle",{width*scale,color,alpha});
-        invoke(clip,"moveTo",{a.x,a.y});invoke(clip,"lineTo",{b.x,b.y});
-    }
-    void rect(double l,double t,double width,double height){
-        invoke(clip,"lineStyle",{1.3*scale,0xa49476,95});
-        invoke(clip,"beginFill",{0x11191c,94});invoke(clip,"moveTo",{l,t});
-        for(auto p:{XY{l+width,t},XY{l+width,t+height},XY{l,t+height},XY{l,t}})invoke(clip,"lineTo",{p.x,p.y});
-        clip.Invoke("endFill");
-    }
-    bool label(const char* id,int depth,double l,double t,double width,double size,const std::string& text,const char* color){
-        G f;
-        if(!clip.GetMember(id,&f)||!f.IsDisplayObject()){
-            if(!invoke(clip,"createTextField",{id,depth,l,t,width,scale*(size+14)}) ||
-                !clip.GetMember(id,&f)||!f.IsDisplayObject())return false;
-            f.SetMember("selectable",false);f.SetMember("html",true);f.SetMember("embedFonts",true);
+        for(size_t i=1;i<path.size();i++){
+            auto a=projected[i-1],b=projected[i];
+            float part=float(std::clamp((s.elapsed-path[i-1].minutes)/(path[i].minutes-path[i-1].minutes),0.,1.));
+            if(!screen::usable(a)||!screen::usable(b)){
+                if(part>0)now=part==1?b:screen::missing;
+                continue;
+            }
+            auto split=screen::mix(a,b,part);
+            float lo,hi;
+            if(part>0){
+                now=split;
+                if(screen::clip(a,split,lo,hi)){
+                    auto u=pixel(screen::mix(a,split,lo)),v=pixel(screen::mix(a,split,hi));
+                    bar(u,v,shadow,style.line+2);bar(u,v,gold,style.line);
+                }
+            }
+            if(part==1||!screen::clip(a,b,lo,hi))continue;
+            screen::dashes(path[i-1].minutes,path[i].minutes,s.elapsed,dashPeriod,lo,hi,[&](float u,float v){
+                auto begin=pixel(screen::mix(a,b,u)),end=pixel(screen::mix(a,b,v));
+                bar(begin,end,shadow,style.line+1);bar(begin,end,cream,style.line*.7f);
+            });
         }
-        f.SetMember("_x",l);f.SetMember("_y",t);f.SetMember("_width",width);
-        auto html=std::format("<p align='center'><font face='$EverywhereFont' size='{}' color='#{}'>{}</font></p>",
-            int(std::lround(size*scale)),color,text);
-        return f.SetTextHTML(html.c_str());
-    }
-    void dot(XY pt,double r,unsigned color){
-        line(pt,pt,2*r+3,0x11191c);
-        line({pt.x-.2,pt.y},{pt.x+.2,pt.y},2*r,color);
-    }
-    void path(XY a,XY b,bool done){
-        if(done){
-            line(a,b,5,0x171812);line(a,b,2.8,0xf4c36b);return;
+        auto last=projected.front();
+        for(size_t i=1;style.stops&&i+1<path.size();i++){
+            auto p=projected[i];
+            if((path[i].halt||safe(path[i].node))&&screen::visible(p)&&
+               std::hypot((p.x-last.x)*w,(p.y-last.y)*h)>13*k){
+                if(!icon(stopSkin,pixel(p),4.6f))dot(pixel(p),2.3f,muted);
+                last=p;
+            }
         }
-        double length=std::hypot(b.x-a.x,b.y-a.y);
-        int n=std::clamp(int(length/(9*scale)),1,60);
-        auto at=[&](double u){return XY{a.x+u*(b.x-a.x),a.y+u*(b.y-a.y)};};
-        for(int i=0;i<n;i++){
-            auto from=at(double(i)/n),to=at((i+.56)/n);
-            line(from,to,4,0x101315,85);line(from,to,2,0xfff6d9,88);
+        // Keep the existing player and destination icons. Only the traveller moves.
+        if(screen::visible(now)){
+            auto p=pixel(now);
+            float r=std::max(6.f,style.radius*1.55f);
+            if(icon(travellerSkin,p,r*1.8f))return;
+            dot(p,r,gold);
+            float unit=r*k;
+            smf::circle(draw,{p.x,p.y-unit*.34f},unit*.26f,shadow,16);
+            smf::rect(draw,{p.x-unit*.51f,p.y+unit*.02f},{p.x+unit*.51f,p.y+unit*.55f},
+                      shadow,.24f*unit,0);
+        }
+    }
+    void heading(float mid,float top,float width,const std::string& from,const std::string& to){
+        Vec a{},b{};
+        smf::measure(&a,from.c_str(),nullptr,false,-1);
+        smf::measure(&b,to.c_str(),nullptr,false,-1);
+        float font=smf::fontSize();
+        float scale=std::min(style.title*k/font,width/(a.x+b.x+2*font));
+        float left=mid-(a.x+b.x+2*font)*scale*.5f;
+        float unit=scale*font;
+        smf::drawText(draw,nullptr,unit,{left,top},cream,from.c_str(),nullptr,0,nullptr);
+        float cx=left+a.x*scale+unit,cy=top+unit*.53f;
+        bar({cx-.55f*unit,cy},{cx+.55f*unit,cy},gold,2);
+        for(float sign:{-1.f,1.f})bar({cx+.55f*unit,cy},{cx+.25f*unit,cy+sign*.26f*unit},gold,2);
+        smf::drawText(draw,nullptr,unit,{cx+unit,top},cream,to.c_str(),nullptr,0,nullptr);
+    }
+    // Scaleform is drawn before the HUD. Keep a small window in the panel
+    // behind each game glyph, retaining the full texture's UV coordinates.
+    void backdrop(const HudFrame& s,Image skin,float left,float top){
+        float width=s.keys.w,height=s.keys.h;
+        auto at=[&](float u,float v){return Vec{left+k*u,top+k*v};};
+        auto slice=[&](float u,float v,float r,float b){
+            if(r<=u||b<=v)return;
+            if(textures[skin]){
+                smf::drawImage(draw,textures[skin],at(u,v),at(r,b),{u/width,v/height},{r/width,b/height},
+                    (style.bg&0xff000000)|style.panelTint);
+            }else smf::rect(draw,at(u,v),at(r,b),style.bg,0,0);
+        };
+        if(!s.gameArt){
+            if(textures[skin])slice(0,0,width,height);
+            else box(at(0,0),at(width,height));
+            for(int i=0;i<prompts::count;++i){
+                auto slot=s.keys.slots[i];
+                if(!slot.used())continue;
+                const auto& button=prompts::art[s.pad][i];
+                float radius=!s.pad&&i==prompts::cancel?20.f:12.f;
+                auto tex=textures[std::size(files)+3*int(s.pad)+i];
+                auto a=at(slot.x-radius,slot.y-12),b=at(slot.x+radius,slot.y+12);
+                auto color=slot.enabled?style.iconTint:(style.iconTint&0xffffff)|0x70000000;
+                if(tex)smf::drawImage(draw,tex,a,b,{0,0},{1,1},color);
+                else{
+                    smf::rect(draw,a,b,slot.enabled?cream:muted,(s.pad?12:4)*k,0);
+                    label(left+slot.x*k,top+(slot.y-8)*k,16,2*radius*k-3*k,button.cap,0xff181615);
+                }
+            }
+            return;
+        }
+        float previous=0;
+        for(auto& slot:s.keys.slots){
+            if(!slot.used()||slot.y<previous)continue;
+            float y1=slot.y-12,y2=slot.y+12;
+            slice(0,previous,width,y1);
+            float last=0;
+            for(int i=0;i<prompts::count;i++){
+                auto& cell=s.keys.slots[i];
+                if(cell.y!=slot.y)continue;
+                float radius=(!s.pad&&i==prompts::cancel)?21.f:13.f;
+                slice(last,y1,cell.x-radius,y2);
+                last=cell.x+radius;
+            }
+            slice(last,y1,width,y2);
+            previous=y2;
+        }
+        slice(0,previous,width,height);
+    }
+    void roadChoice(const HudFrame& s){
+        const auto& card=s.card;
+        const auto& journey=*s.journey;
+        double eta=journey.hour*60+s.eta;
+        auto area=prompts::panelBox(style,s.keys,w,h);
+        k=area.scale;
+        float width=s.keys.w*k,left=x+area.left,top=y+area.top,mid=left+width*.5f,right=left+width;
+        backdrop(s,textures[eventSkin]?eventSkin:panelSkin,left,top);
+        std::string title=tr(card.title);
+        if(journey.previewOnly)title="["+tr("sim")+"]  "+title;
+        if(s.bounty>0)title+="    "+tr("fine")+" "+std::to_string(s.bounty);
+        label(mid-60*k,top+10*k,style.title,width-160*k,title,gold);
+        label(right-75*k,top+13*k,style.hint,125*k,tr("eta")+"  "+timeText(eta),muted);
+        label(mid,top+40*k,style.text,width-42*k,tr(card.body),cream);
+        bar({left+22*k,top+65*k},{right-22*k,top+65*k},0x668d9ba6,1);
+        float row=top+76*k;
+        auto offer=[&](const Option& opt,bool roll){
+            if(!opt.label)return;
+            std::string name=tr(opt.label);
+            if(roll&&card.odds>=0)name+="  "+std::to_string(card.odds)+"%";
+            std::string cost;
+            if(!opt.available)cost=tr("missingItem");
+            else{
+                if(opt.amount>0)cost="+"+std::to_string(opt.amount)+" "+tr("coins")+"    ";
+                if(opt.minutes)cost+="+"+std::to_string(opt.minutes)+tr("min")+"    "+timeText(eta+opt.minutes);
+            }
+            label(left+width*.416f,row,style.text,width*.47f,name,opt.available?cream:muted);
+            label(right-width*.15f,row,style.hint,width*.26f,cost,opt.available?gold:muted);
+            row+=32*k;
+        };
+        offer(card.first,false);
+        offer(card.second,true);
+        offer(card.third,false);
+    }
+    void panel(const HudFrame& s){
+        if(s.state==Phase::scene){roadChoice(s);return;}
+        const auto& path=s.journey->route;
+        const auto& cfg=s.journey->cfg;
+        const auto startHour=s.journey->hour;
+        auto minutes=[](double v){return std::to_string(std::lround(v))+tr("min");};
+        std::string title;
+        auto from=s.journey->from;
+        auto to=s.journey->to;
+        if(s.journey->previewOnly)from="["+tr("sim")+"]  "+from;
+        auto detail=timeText(startHour*60+s.passed)+"      "+tr("elapsed")+" "+minutes(s.passed)+"      "+tr("left")+" "+minutes(s.eta-s.passed);
+        auto buttons=[](std::string yes,std::string no){return std::pair{yes,no};};
+        auto hint=buttons(tr("start"),tr("cancel"));
+        if(s.state==Phase::choice){
+            if(s.vanilla){
+                title=tr("vanillaPrompt");
+                hint=buttons(tr("look"),tr("pass")+"  "+std::to_string(cfg.avoid)+"%");
+            }else{
+                title=tr("ambush")+"    |    "+threatText(s.threat,s.group);
+                hint=buttons(tr("face"),tr("avoid")+"  "+std::to_string(cfg.avoid)+"%");
+            }
+            detail=tr("sneak")+" "+std::to_string(cfg.sneak)+"     "+detail;
+        }else if(s.state==Phase::stopPrompt){
+            auto stop=path.steps[s.last];stop.minutes+=s.stopExtra;
+            title=tr("stopName")+"    "+minutes(stop.minutes)+"    "+timeText(startHour*60+stop.minutes);
+            hint=buttons(tr("land"),tr("keep"));
+        }else if(s.state==Phase::running){
+            hint=buttons(tr(s.last?"stop":"none"),tr("cancel"));
+        }
+        auto area=prompts::panelBox(style,s.keys,w,h);
+        k=area.scale;
+        float width=s.keys.w*k,height=s.keys.h*k,left=x+area.left,top=y+area.top,mid=left+width*.5f,right=left+width;
+        auto background=s.state==Phase::choice&&textures[eventSkin]?eventSkin:panelSkin;
+        backdrop(s,background,left,top);
+        float mainWidth=width-(style.times?172:36)*k,center=left+18*k+mainWidth*.5f;
+        if(title.empty())heading(center,top+10*k,mainWidth,from,to);
+        else label(center,top+10*k,style.title,mainWidth,title,gold);
+        if(style.times){
+            label(center,top+40*k,style.text,mainWidth,detail,muted);
+            float eta=right-73*k;
+            bar({right-143*k,top+12*k},{right-143*k,top+57*k},0x558d9ba6,1);
+            label(eta,top+10*k,style.text-1,120*k,tr("eta"),muted);
+            label(eta,top+30*k,25,120*k,timeText(startHour*60+s.eta),gold);
+        }
+        float track=top+(style.times?65:40)*k;
+        float start=left+15*k,end=right-15*k;
+        float progress=start+(end-start)*float(s.elapsed/path.total());
+        bar({start,track},{end,track},0x558d9ba6,2);
+        if(progress>start)bar({start,track},{progress,track},gold,2);
+        if(!icon(progressSkin,{progress,track},6))smf::circle(draw,{progress,track},3*k,gold,16);
+        if(style.hints){
+            float baseline=top+height-(22+.5f*style.hint)*k;
+            auto action=[&](float start,float end,const std::string& text,unsigned tint){
+                Vec size{};
+                smf::measure(&size,text.c_str(),nullptr,false,-1);
+                float labelWidth=std::min(end-start,size.x*style.hint*k/smf::fontSize());
+                label(start+labelWidth*.5f,baseline,style.hint,end-start,text,tint);
+            };
+            bool wait=s.state==Phase::running&&!s.last;
+            action(left+width*.133f+(wait?-12:20)*k,mid-5*k,hint.first,wait?muted:cream);
+            action(left+width*.56f+28*k,right-16*k,hint.second,cream);
         }
     }
 };
-bool draw(Map* m){
-    Board g;
-    if(!g.open(m))return false;
-    auto& s=*trip;
-    auto& r=s.route;
-    double k=g.scale,mid=g.x+g.w/2;
-    g.inset=!g.camera;
-    auto onScreen=[&](XY p){return p.x>g.x+10&&p.x<g.x+g.w-10&&p.y>g.y+12&&p.y<g.y+g.h-140*k;};
-    for(auto& step:r.steps)if(!onScreen(g.project(step.pos))){g.inset=true;break;}
-    auto first=g.project(r.steps.front().pos),last=g.project(r.steps.back().pos);
-    if(std::hypot(first.x-last.x,first.y-last.y)<40*k)g.inset=true;
-    if(g.inset)g.rect(g.x+22*k,g.y+g.h*.43-215*k,256*k,430*k);
-    if(!g.label("legend",4,g.x+22*k,g.y+g.h*.43-210*k,256*k,18,g.inset?tr("map"):"","E6D9BC"))return false;
-    auto now=g.project(r.at(s.elapsed));
-    for(size_t i=1;i<r.steps.size();i++){
-        auto& a=r.steps[i-1];auto& b=r.steps[i];
-        auto p=g.project(a.pos),q=g.project(b.pos);
-        if(a.minutes<s.elapsed&&b.minutes>s.elapsed){g.path(p,now,true);g.path(now,q,false);}
-        else g.path(p,q,b.minutes<=s.elapsed);
-        if(safe(b.node))g.dot(q,3,0xdbd7bd);
+}
+void __stdcall renderTravel(){
+    auto view=smf::viewport();
+    if(!view||!(view->size.x>300&&view->size.y>200))return;
+    mapbuttons::screenSize.store((std::uint64_t(view->size.x)<<32)|std::uint32_t(view->size.y));
+    hudReady=true;
+    if(smf::blocking())return;
+    auto snapshot=currentHud.load();
+    std::string rest;
+    if(snapshot&&!hidCursor.load())return;
+    if(!snapshot){
+        std::unique_lock lock(guard,std::try_to_lock);
+        if(!lock)return;
+        if(pending){queueTick();return;}
+        if(Clock::now()>=horseNoticeUntil)return;
+        rest=horseNotice;
     }
-    g.dot(g.project(r.steps.front().pos),5,0xe2b260);
-    auto end=g.project(r.steps.back().pos);
-    g.line(end,{end.x,end.y-19*k},3,0xe9e3d5);
-    g.line({end.x,end.y-17*k},{end.x+10*k,end.y-14*k},6,0xffdc88);
-    g.dot(now,8,0xffbd4a);g.dot(now,3,0xfff6df);
-    auto minutes=[&](double v){return std::to_string(std::lround(v))+tr("min");};
-    std::string destination=tr(destID==cityID?"toGate":"toRiver");
-    auto source=tr("here");
-    if(distance(origin,road[river])<1600)source=tr("toRiver");
-    if(distance(origin,road[gate])<800)source=tr("toGate");
-    auto title=source+"  →  "+destination+"    |    "+tr("walk")+"  "+minutes(r.total())+"    |    "+tr("eta")+" "+timeText(startHour*60+r.total());
-    if(mode==1)title="["+tr("sim")+"]  "+title;
-    auto detail=timeText(startHour*60+s.elapsed)+"     "+tr("elapsed")+" "+minutes(s.elapsed)+"     "+tr("left")+" "+minutes(r.total()-s.elapsed);
-    auto buttons=[&](std::string yes,std::string no){return "[E / A]  "+yes+"          [Esc / B]  "+no;};
-    std::string hint=buttons(tr("start"),tr("cancel"));
-    if(s.state==Phase::choice){
-        title=tr("ambush")+"   ·   "+std::to_string(s.group)+tr("people");
-        hint=buttons(tr("face"),tr("avoid")+"  "+std::to_string(s.cfg.avoid)+"%");
-    }else if(s.state==Phase::stopPrompt){
-        auto stop=r.steps[s.last];
-        title=tr("stopName")+" #"+std::to_string(stop.node)+"    "+minutes(stop.minutes)+"    "+timeText(startHour*60+stop.minutes);
-        hint=buttons(tr("land"),tr("keep"));
-    }else if(s.state==Phase::running){
-        hint=(s.last?"[R / X]  "+tr("stop"):tr("none"))+"        [Esc / B]  "+tr("cancel");
+    hud::Board board{smf::foreground(),view->pos.x,view->pos.y,view->size.x,view->size.y,
+                     std::min(view->size.x/1280.f,view->size.y/720.f)};
+    if(!board.draw)return;
+    if(!snapshot){
+        float mid=board.x+board.w*.5f,top=board.y+board.h*.15f,k=board.k;
+        board.box({mid-248*k,top},{mid+248*k,top+48*k});
+        board.label(mid,top+13*k,20,470*k,rest,style.cream);
+        return;
     }
-    double top=g.y+g.h-161*k,l=mid-445*k,w=890*k;
-    g.rect(l,top,w,112*k);
-    g.line({l,top},{l+w,top},3,0x635f54);
-    g.line({l,top},{l+w*s.elapsed/r.total(),top},3,0xf9c166);
-    return g.label("heading",1,l,top+6*k,w,23,title,"F5D49D") &&
-           g.label("status",2,l,top+41*k,w,19,detail,"F0F1EA") &&
-           g.label("keys",3,l,top+73*k,w,18,hint,"E9D6B4");
+    if(smf::mouseCursor&&hidCursor.load())smf::mouseCursor(-1);
+    hud::loadImages();
+    board.route(*snapshot);
+    board.panel(*snapshot);
 }
