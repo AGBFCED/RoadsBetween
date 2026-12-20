@@ -10,7 +10,7 @@
 namespace rb {
 struct TravelStyle {
     float scale=1,width=700,dx=0,title=21,text=16,hint=15,line=3,radius=6;
-    bool times=true,hints=true,stops=true,png=true,gameButtons=true;
+    bool times=true,hints=true,stops=true,png=true;
     unsigned accent=0xff81c6eb,cream=0xffe9f6fa,muted=0xffcfc9c0,bg=0xe31f1910;
     unsigned panelTint=0xffffff,iconTint=0xffffffff;
     float panelTop(float height,float panel,float unit) const{
@@ -39,7 +39,7 @@ struct TravelStyle {
         std::map<std::string,std::string> changes{
             {"Accent",hex(accent)},{"Text",hex(cream)},{"Muted",hex(muted)},{"Background",hex(bg)},
             {"PanelTint",hex(panelTint)},{"IconTint",hex(iconTint)},{"Opacity",std::to_string(opacity())},
-            {"GameButtons",std::to_string(gameButtons)},{"UsePNG",std::to_string(png)},{"ShowTime",std::to_string(times)},
+            {"UsePNG",std::to_string(png)},{"ShowTime",std::to_string(times)},
             {"ShowStops",std::to_string(stops)},{"ShowHints",std::to_string(hints)}};
         std::ostringstream out;
         std::string row;
@@ -88,7 +88,6 @@ struct TravelStyle {
             if(r.ec!=std::errc{}||r.ptr!=s.data()+7){valid=false;return def;}
             return 0xff000000u|(v>>16)|(v&0xff00)|((v&255)<<16);
         };
-        gameButtons=numeric("GameButtons",1,0,1);
         png=numeric("UsePNG",1,0,1);
         scale=numeric("Scale",100,60,160)*.01f;
         width=float(numeric("Width",700,420,1060));

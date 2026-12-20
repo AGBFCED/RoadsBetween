@@ -106,6 +106,45 @@ double companyEnd()const{
     return std::min(elapsed+90.,stop?route.steps[stop].minutes:route.total());
 }
 int companyMinutes()const{return int(std::ceil((companyEnd()-elapsed)*.25));}
+Activity work;
+void selectOption(Action a){
+    auto c=card();
+    if(tales.beat==Beat::receipt){resolve(a);return;}
+    auto pick=a==Action::accept?c.first:a==Action::stop?c.second:c.third;
+    if(!pick.label||!pick.available)return;
+    if(!pick.minutes){resolve(a);return;}
+    // Freeze the risky crossing roll and the quoted time before playback.
+    work={};
+    work.choice=a;work.label=pick.label;work.title=c.title;
+    work.soaked=tales.active==Tale::flood&&a==Action::back&&roll(100)<=40;
+    work.minutes=pick.minutes+(work.soaked?25:0);
+    work.duration=workSeconds(work.minutes);
+    work.eta=(tales.active==Tale::flood&&a==Action::stop&&bypass)?
+        bypass->total()+tales.delay:route.total()+tales.delay+work.minutes;
+    state=Phase::activity;
+}
+void advanceWork(double seconds){
+    if(work.ending){
+        work.hold+=seconds;
+        if(work.hold>=2.2){
+            state=work.after;
+            if(state==Phase::scene&&tales.beat==Beat::receipt)resolve(Action::accept);
+            work={};
+        }
+        return;
+    }
+    work.played=std::min(work.duration,work.played+seconds);
+    if(work.played<work.duration)return;
+    // Apply this choice exactly once. Even a landing must show the closing line.
+    state=Phase::scene;
+    resolve(work.choice);
+    work.after=state;
+    if(state==Phase::ready){
+        work.ending=group?(threat==Threat::wolf?"wolvesClose":"banditsClose"):"deerClose";
+    }else if(tales.beat==Beat::receipt)work.ending=tales.message;
+    else work.ending=tales.beat==Beat::trap?"trapSeen":"woundSeen";
+    state=Phase::activity;
+}
 void resolve(Action a){
     if(a==Action::none)return;
     auto c=card();
@@ -190,7 +229,7 @@ void resolve(Action a){
             if(t.escort){t.revealAt=nextStop(6,true);if(!t.revealAt)t.escort=false;}
             result("dryBridge");
         }else if(!k)result("waterDown");
-        else if(roll(100)<=40){t.delay+=25;result("soaked");}
+        else if(work.soaked){t.delay+=25;result("soaked");}
         else result("crossed");
         break;
     case Tale::pilgrim:

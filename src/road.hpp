@@ -7,6 +7,7 @@
 #include <random>
 #include <vector>
 #include <cstdint>
+#include <string>
 
 namespace rb {
 struct Point { double x,y,z; };
@@ -83,9 +84,11 @@ inline std::optional<Plan> plan(Point here,int dest) {
     }
     return p;
 }
-enum class Threat { bandit,vampire,cultist,wolf,bear,sabre };
-constexpr std::array<const char*,6> names{"bandit","vampire","cultist","wolf","bear","sabre"};
-constexpr int minGroup[]={3,2,2,3,1,1},maxGroup[]={5,3,3,5,1,2};
+enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll };
+constexpr std::array<const char*,7> names{"bandit","vampire","cultist","wolf","bear","sabre","troll"};
+constexpr int minGroup[]={3,2,2,3,1,1,1},maxGroup[]={5,3,3,5,1,2,1};
+static_assert(std::size(minGroup)==names.size()&&std::size(maxGroup)==names.size());
+constexpr unsigned trollBase(unsigned level){return level>=22?0x23abb:0x23aba;}
 constexpr int typeIndex(Threat t){return static_cast<int>(t);}
 inline int evasion(float sneak){
     return std::isfinite(sneak)?int(std::lround(std::clamp(sneak,0.f,95.f))):0;
@@ -111,7 +114,7 @@ struct Config {
     double seconds=12;
     int vanillaChance=25;
     bool vanilla=true,bandits=true;
-    std::array<bool,6> allowed{true,false,false,false,false,false};
+    std::array<bool,names.size()> allowed{true};
     int sneak=0;
     JourneyRules stories;
     int maxEncounters=3,gapMinutes=15;
@@ -144,8 +147,9 @@ inline void bindEvents(Plan& p,const std::vector<Trigger>& triggers){
         }
     }
 }
-enum class Phase {preview,running,choice,scene,stopPrompt,ready,consumed,cancelled};
+enum class Phase {preview,running,choice,scene,stopPrompt,ready,consumed,cancelled,activity};
 enum class Action {none,accept,back,stop};
+#include "activity.hpp"
 // The sample only exists in a map-only simulation. No synthetic position is
 // ever used as a world landing or spawn point.
 inline void prepareSample(Plan& route,JourneyRules& r){
@@ -189,8 +193,8 @@ struct Session {
     int roll(int n){return std::uniform_int_distribution<int>(1,n)(rng);}
     #include "choices.hpp"
     bool chooseThreat(){
-        int options[6]{},count=0;
-        for(int i=0;i<6;i++)if(cfg.allowed[i]){
+        int options[names.size()]{},count=0;
+        for(int i=0;i<int(names.size());i++)if(cfg.allowed[i]){
             if(i==typeIndex(Threat::cultist)&&cfg.cultistChance<100&&roll(100)>cfg.cultistChance)continue;
             options[count++]=i;
         }
@@ -210,7 +214,9 @@ struct Session {
         state=Phase::choice;
     }
     void advance(double seconds) {
-        if(state!=Phase::running||seconds<=0)return;
+        if(!std::isfinite(seconds)||seconds<=0)return;
+        if(state==Phase::activity){advanceWork(seconds);return;}
+        if(state!=Phase::running)return;
         double advanceBy=route.total()*seconds/cfg.seconds;
         if(elapsed<tales.companyUntil)advanceBy-=.25*std::min(advanceBy/1.25,tales.companyUntil-elapsed);
         double target=std::min(route.total(),elapsed+advanceBy);
@@ -256,7 +262,7 @@ struct Session {
             if(a==Action::stop && last)state=Phase::stopPrompt;
             if(a==Action::back)state=Phase::cancelled;
             break;
-        case Phase::scene:resolve(a);break;
+        case Phase::scene:selectOption(a);break;
         case Phase::choice:
             if(a==Action::accept)state=Phase::ready;
             else if(a==Action::back){

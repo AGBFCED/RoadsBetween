@@ -3,10 +3,10 @@
 #include "road.hpp"
 namespace rb::prompts {
 enum Key { confirm, secondary, cancel, count };
-struct Art { const char *cap,*file,*symbol;int frame; };
+struct Art { const char *cap,*file; };
 constexpr Art art[2][count]{
-    {{"E","KeyE","E",18},{"R","KeyR","R",19},{"Esc","KeyEsc","Esc",1}},
-    {{"A","PadA","360_A",276},{"X","PadX","360_X",278},{"B","PadB","360_B",277}}
+    {{"E","KeyE"},{"R","KeyR"},{"Esc","KeyEsc"}},
+    {{"A","PadA"},{"X","PadX"},{"B","PadB"}}
 };
 struct Device {
     bool pad=false;
@@ -26,7 +26,8 @@ struct Layout {
 inline Layout layout(const TravelStyle& style,Phase state,bool canStop,const Card& card){
     float w=style.width;
     Layout p{w,float(48+(style.times?25:0)+(style.hints?38:0))};
-    if(state==Phase::scene){
+    if(state==Phase::activity)p.h=132;
+    else if(state==Phase::scene){
         p.h=88;
         Option choices[]={card.first,card.second,card.third};
         for(int i=0;i<count;i++)if(choices[i].label){

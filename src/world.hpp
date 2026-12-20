@@ -90,6 +90,8 @@ void cleanup(){
     }
 }
 RE::TESNPC* opponent(Threat kind,int index,unsigned level){
+    // The mixed vanilla frost list can also yield ice wraiths. Use only the troll NPCs.
+    if(kind==Threat::troll)return RE::TESForm::LookupByID<RE::TESNPC>(trollBase(level));
     constexpr unsigned lists[]={0x39cfc,0x3dec8,0x1e770,0x39cfc,0x3dec8};
     constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5};
     auto id=kind==Threat::bandit?lists[index]:species[typeIndex(kind)];

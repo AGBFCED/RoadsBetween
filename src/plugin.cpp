@@ -69,7 +69,6 @@ void hideMap(){
 bool isTravelling(){return trip.has_value()||pending.has_value();}
 
 void discard(){
-    mapbuttons::remove();
     clearHud();
     cursorHidden(false);
     ++serial;trip.reset();pending.reset();input=Action::none;
@@ -77,7 +76,6 @@ void discard(){
 }
 void endMap(Map*){
     cursorHidden(false);
-    mapbuttons::remove();
     clearHud();
     trip.reset();input=Action::none;
 }
@@ -160,7 +158,7 @@ void animate(Map* m,float dt,std::uint32_t t){
     auto ui=RE::UI::GetSingleton();
     bool paused=ui->IsMenuOpen("MessageBoxMenu")||ui->IsMenuOpen("Console")||smf::blocking();
     cursorHidden(!paused);
-    if(paused){mapbuttons::remove();return;}
+    if(paused)return;
     auto a=std::exchange(input,Action::none);
     auto before=trip->state;
     if(before==Phase::preview && a==Action::accept && !recheck(.5)){
@@ -177,6 +175,8 @@ void animate(Map* m,float dt,std::uint32_t t){
         double wait=std::min(delta,focusDelay);focusDelay-=wait;
         trip->advance(delta-wait);
     }
+    // Menu pauses must not consume the narration or carry a long frame into travel.
+    if(before==Phase::activity)trip->advance(std::min(delta,.1));
     if(before!=trip->state||(before==Phase::scene&&beat!=trip->tales.beat)){
         if(trip->state==Phase::scene&&before==Phase::running){
             if(trip->tales.active==Tale::flood)bridgeRoute(*trip);
@@ -238,7 +238,7 @@ Result controls(RE::MenuControls* self,Events ev,Source* source){
             else if(Clock::now()-backInGame>std::chrono::seconds(2))mounted.waiting=false;
         }
         if(ev&&*ev&&ui&&ui->IsMenuOpen(Map::MENU_NAME)&&!smf::blocking()){
-            auto& device=mapbuttons::device;
+            auto& device=promptDevice;
             for(auto e=ev?*ev:nullptr;e;e=e->next){
                 if(auto b=e->AsButtonEvent();b&&b->IsDown()){
                     auto d=b->GetDevice();
@@ -267,7 +267,7 @@ struct Menus: RE::BSTEventSink<RE::MenuOpenCloseEvent>{
         if(e->opening && e->menuName==Map::MENU_NAME){
             mounted.waiting=false;horseNoticeUntil={};
             auto devices=RE::BSInputDeviceManager::GetSingleton();
-            mapbuttons::device.pad=devices&&devices->IsGamepadEnabled()&&devices->IsGamepadConnected();
+            promptDevice.pad=devices&&devices->IsGamepadEnabled()&&devices->IsGamepadConnected();
         }
         if(!e->opening && e->menuName==Map::MENU_NAME){
             endMap(nullptr);
@@ -338,7 +338,7 @@ void load(Ser* s){
 }
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=11;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=12;
     return !skse->IsEditor() && skse->RuntimeVersion()==SKSE::RUNTIME_SSE_1_5_97 &&
         skse->SKSEVersion()==0x02000140;
 }
@@ -381,7 +381,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.9.1 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.10.0 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

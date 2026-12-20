@@ -68,7 +68,9 @@ int main(int argc,char** argv){
         rules.stories.allow[numberOf(Tale::cart)]=true;
         Session demo(*sample,rules,7);demo.act(Action::accept);demo.advance(30);
         CHECK(demo.state==Phase::scene&&demo.tales.active==Tale::cart);
-        demo.act(Action::accept);demo.act(Action::accept);demo.advance(30);
+        demo.act(Action::accept);CHECK(demo.state==Phase::activity);
+        demo.advance(8);CHECK(demo.work.ending&&demo.work.fraction()==1);
+        demo.advance(3);demo.advance(30);
         auto arrived=demo.take();CHECK(arrived&&arrived->endpoint&&arrived->ledger.delta[gold]==45);
         std::cout<<"PASS road eligibility and single cart on installed profile\n";
         int checked=0;

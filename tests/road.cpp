@@ -34,16 +34,37 @@ Session scene(Tale kind){
     CHECK(s.state==Phase::scene&&s.tales.active==kind&&s.encountersSeen==1);
     return s;
 }
+std::set<std::string> timedChoices;
+void choose(Session& s,Action a){
+    s.act(a);
+    if(s.state!=Phase::activity)return;
+    timedChoices.insert(s.work.label);
+    auto delay=s.tales.delay;auto delta=s.tales.ledger.delta;
+    auto minutes=s.work.minutes;
+    CHECK(minutes>0&&s.work.fraction()==0&&!s.take());
+    double before=s.elapsed,end=s.work.eta;
+    auto first=s.work.line();
+    s.advance(s.work.duration*.6);
+    s.act(Action::accept);s.act(Action::back);s.act(Action::stop);
+    CHECK(s.work.line()!=first&&s.state==Phase::activity&&eq(s.work.fraction(),.6));
+    CHECK(s.tales.delay==delay&&delta==s.tales.ledger.delta&&before==s.elapsed&&!s.take());
+    s.advance(s.work.duration);
+    CHECK(s.state==Phase::activity&&s.work.fraction()==1&&s.work.ending&&s.work.line().size()&&!s.take());
+    CHECK(eq(s.route.total()+s.tales.delay,end));
+    auto settled=s.tales.ledger.delta;
+    s.advance(2.1);CHECK(s.work.ending&&s.state==Phase::activity);
+    s.advance(.2);CHECK(s.state!=Phase::activity&&settled==s.tales.ledger.delta&&before==s.elapsed);
+}
 void storiesTest(){
     for(int id=1;id<=12;++id){
         for(auto action:{Action::accept,Action::stop,Action::back})for(bool secret:{false,true}){
             auto s=scene(Tale(id));s.tales.secret=secret;
             auto card=s.card();CHECK(card.title&&card.body&&card.first.label);
-            s.act(action);
+            choose(s,action);
             for(int i=0;i<10&&s.state!=Phase::ready;i++){
                 if(s.state==Phase::scene){
                     CHECK(s.card().body&&s.card().first.available);
-                    s.act(Action::accept);
+                    choose(s,Action::accept);
                 }else{CHECK(s.state==Phase::running);s.advance(120);}
             }
             CHECK(s.encountersSeen==1&&s.state==Phase::ready);
@@ -60,62 +81,62 @@ void storiesTest(){
     {
         auto s=scene(Tale::cart);
         s.cfg.stories.stock[iron]=0;CHECK(!s.card().second.available);
-        s.act(Action::stop);CHECK(s.tales.beat==Beat::opening&&s.tales.delay==0);
-        s.cfg.stories.stock[iron]=1;s.act(Action::stop);CHECK(s.tales.delay==5);
-        s.act(Action::accept);s.advance(20);
+        choose(s,Action::stop);CHECK(s.tales.beat==Beat::opening&&s.tales.delay==0);
+        s.cfg.stories.stock[iron]=1;choose(s,Action::stop);CHECK(s.tales.delay==5);
+        choose(s,Action::accept);s.advance(20);
         auto a=finish(s);CHECK(a.target.minutes==155&&a.ledger.delta[iron]==-1&&a.ledger.delta[gold]==75);
         CHECK(!a.ledger.fits(Bag{}));
-        auto cancel=scene(Tale::cart);cancel.act(Action::accept);cancel.act(Action::accept);
-        cancel.act(Action::back);CHECK(cancel.state==Phase::cancelled&&!cancel.take());
+        auto cancel=scene(Tale::cart);choose(cancel,Action::accept);choose(cancel,Action::accept);
+        choose(cancel,Action::back);CHECK(cancel.state==Phase::cancelled&&!cancel.take());
     }
     {
         auto s=scene(Tale::stranger);s.tales.secret=true;s.cfg.avoid=100;
-        s.act(Action::stop);CHECK(s.tales.beat==Beat::trap);s.act(Action::accept);
+        choose(s,Action::stop);CHECK(s.tales.beat==Beat::trap);choose(s,Action::accept);
         auto a=finish(s);CHECK(a.count>=3&&a.count<=5&&a.target.minutes==70);
-        s=scene(Tale::stranger);s.tales.secret=false;s.act(Action::accept);s.act(Action::accept);
+        s=scene(Tale::stranger);s.tales.secret=false;choose(s,Action::accept);choose(s,Action::accept);
         CHECK(s.tales.warning&&s.tales.ledger.delta[healing]==-1);
-        s.cfg.bandits=true;s.cfg.chance=100;s.act(Action::accept);s.advance(30);
+        s.cfg.bandits=true;s.cfg.chance=100;choose(s,Action::accept);s.advance(30);
         CHECK(finish(s).endpoint&&!s.tales.warning);
-        s=scene(Tale::tracks);s.tales.secret=true;s.act(Action::accept);
+        s=scene(Tale::tracks);s.tales.secret=true;choose(s,Action::accept);
         a=finish(s);CHECK(a.threat==Threat::wolf&&a.count==3);
-        s=scene(Tale::tracks);s.tales.secret=false;s.act(Action::accept);
+        s=scene(Tale::tracks);s.tales.secret=false;choose(s,Action::accept);
         CHECK(finish(s).ledger.meeting==Meeting::deer);
-        s=scene(Tale::snow);s.act(Action::accept);s.act(Action::accept);
-        s.act(Action::accept);CHECK(s.tales.ledger.delta[torch]==1&&s.tales.ledger.delta[gold]==-10);
-        s=scene(Tale::snow);s.act(Action::accept);s.act(Action::accept);s.act(Action::stop);
+        s=scene(Tale::snow);choose(s,Action::accept);choose(s,Action::accept);
+        choose(s,Action::accept);CHECK(s.tales.ledger.delta[torch]==1&&s.tales.ledger.delta[gold]==-10);
+        s=scene(Tale::snow);choose(s,Action::accept);choose(s,Action::accept);choose(s,Action::stop);
         CHECK(finish(s).ledger.meeting==Meeting::hunter);
     }
     {
         auto s=scene(Tale::flood);
-        CHECK(!s.card().second.label);s.act(Action::stop);CHECK(s.tales.beat==Beat::opening);
+        CHECK(!s.card().second.label);choose(s,Action::stop);CHECK(s.tales.beat==Beat::opening);
         s.bypass=s.route;s.bypass->steps.back().minutes+=30;
-        CHECK(s.card().second.minutes==30);s.act(Action::stop);
+        CHECK(s.card().second.minutes==30);choose(s,Action::stop);
         CHECK(s.tales.revision==1&&s.route.total()==180&&!s.bypass);
-        s.act(Action::accept);s.advance(20);CHECK(finish(s).target.minutes==180);
-        s=scene(Tale::ash);s.tales.restAt=2;s.act(Action::stop);
+        choose(s,Action::accept);s.advance(20);CHECK(finish(s).target.minutes==180);
+        s=scene(Tale::ash);s.tales.restAt=2;choose(s,Action::stop);
         CHECK(s.route.steps[2].halt&&s.tales.delay==15);
         s=scene(Tale::pilgrim);s.cfg.maxEncounters=1;
-        s.act(Action::accept);s.act(Action::accept);s.advance(20);
+        choose(s,Action::accept);choose(s,Action::accept);s.advance(20);
         CHECK(s.tales.beat==Beat::reveal&&s.encountersSeen==1&&s.tales.ledger.delta[gold]==0);
-        s.act(Action::accept);s.act(Action::accept);s.advance(20);
+        choose(s,Action::accept);choose(s,Action::accept);s.advance(20);
         CHECK(finish(s).ledger.delta[gold]==60);
-        s=scene(Tale::herbs);s.cfg.stories.alchemy=45;s.act(Action::accept);
+        s=scene(Tale::herbs);s.cfg.stories.alchemy=45;choose(s,Action::accept);
         CHECK(s.tales.ledger.delta[pod]==2&&s.tales.ledger.delta[flower]==2);
-        s=scene(Tale::caravan);s.act(Action::stop);
+        s=scene(Tale::caravan);choose(s,Action::stop);
         CHECK(s.tales.extra(60)==0&&s.tales.extra(85)==6.5&&s.tales.extra(110)==13);
-        s=scene(Tale::caravan);s.route.steps[1].site.merchant=17;s.act(Action::accept);
+        s=scene(Tale::caravan);s.route.steps[1].site.merchant=17;choose(s,Action::accept);
         CHECK(finish(s).ledger.actor==17);
-        s=scene(Tale::dragon);s.route.steps[1].site.dragon=123;s.act(Action::back);
+        s=scene(Tale::dragon);s.route.steps[1].site.dragon=123;choose(s,Action::back);
         CHECK(finish(s).ledger.actor==123);
     }
     {
         auto s=scene(Tale::prisoner);
         auto& r=s.cfg.stories;r.chance=100;r.war=true;r.speech=45;r.allow[numberOf(Tale::checkpoint)]=true;
         auto& site=s.route.steps[2].site;site.owner=2;site.road=true;site.guard=42;
-        s.act(Action::accept);s.act(Action::accept);s.advance(30);
+        choose(s,Action::accept);choose(s,Action::accept);s.advance(30);
         CHECK(s.tales.active==Tale::checkpoint&&s.speechOdds()==50&&s.encountersSeen==2);
-        s.act(Action::accept);CHECK(s.tales.beat==Beat::interview);
-        s.act(Action::stop);auto a=finish(s);
+        choose(s,Action::accept);CHECK(s.tales.beat==Beat::interview);
+        choose(s,Action::stop);auto a=finish(s);
         CHECK(a.ledger.actor==42&&a.ledger.changed&&!a.ledger.memory);
     }
     {
@@ -134,16 +155,48 @@ void storiesTest(){
         Config c;c.stories=r;c.stories.start=11;c.stories.chance=100;c.stories.ash=false;
         c.chance=0;c.stories.allow.fill(false);c.stories.allow[numberOf(Tale::cart)]=true;
         auto s=begin(c);s.route.steps[1].site.road=s.route.steps[2].site.road=true;
-        s.advance(30);CHECK(s.state==Phase::scene);s.act(Action::back);s.advance(30);
+        s.advance(30);CHECK(s.state==Phase::scene);choose(s,Action::back);s.advance(30);
         CHECK(finish(s).endpoint&&s.encountersSeen==1);
         c.maxEncounters=0;s=begin(c);s.route.steps[1].site=site;s.advance(30);CHECK(finish(s).endpoint);
         c.maxEncounters=3;c.vanillaChance=100;s=begin(c);s.route.steps[1].trigger=12345;
         s.route.steps[1].site=site;s.advance(30);CHECK(s.state==Phase::choice&&s.vanilla);
     }
+    {
+        auto s=scene(Tale::stranger);s.tales.secret=false;
+        choose(s,Action::accept);choose(s,Action::stop);
+        CHECK(s.tales.warning&&s.tales.delay==25&&s.tales.ledger.delta[healing]==0);
+        s=scene(Tale::snow);choose(s,Action::accept);choose(s,Action::stop);
+        CHECK(s.tales.warning&&s.tales.delay==10);
+        s=scene(Tale::checkpoint);s.route.steps[1].site.bounty=100;
+        choose(s,Action::accept);choose(s,Action::accept);
+        CHECK(s.tales.delay==45&&s.state==Phase::running);
+        CHECK(timedChoices.size()==23);
+    }
+    std::puts("PASS 23 timed actions and follow-up choices");
     std::puts("PASS 12 roadside stories, 72 paths, short previews, conditions, contact, ledger and delays");
 }
 int main(){
     storiesTest();
+    CHECK(workSeconds(5)<workSeconds(10)&&workSeconds(10)<workSeconds(30)&&workSeconds(30)<workSeconds(60));
+    CHECK(workSeconds(60)<workSeconds(180)&&workSeconds(4000)<8.4);
+    std::set<int> crossings;
+    for(unsigned seed=0;seed<80;++seed){
+        auto s=scene(Tale::flood);s.rng.seed(seed);s.act(Action::back);
+        crossings.insert(s.work.minutes);
+        int minutes=s.work.minutes;
+        CHECK(s.work.eta==150+minutes);
+        for(int i=0;i<1100&&s.state==Phase::activity;i++)s.advance(1./120);
+        CHECK(s.state==Phase::running&&s.tales.delay==minutes);
+        s.advance(30);CHECK(finish(s).target.minutes==150+minutes);
+    }
+    CHECK(crossings.size()==2&&crossings.contains(15)&&crossings.contains(40));
+    for(int fps:{30,60,144}){
+        auto s=scene(Tale::cart);s.act(Action::accept);
+        int frames=0;
+        while(s.state==Phase::activity&&frames<fps*10){s.advance(1./fps);frames++;}
+        CHECK(std::abs(double(frames)/fps-workSeconds(30)-2.2)<.08&&s.tales.ledger.delta[gold]==45);
+    }
+    std::puts("PASS timed choices, held endings, flood branches, ETA, no repeated charges at 30/60/144 fps");
     {
         namespace ui=rb::prompts;
         ui::Device dev;
@@ -154,14 +207,9 @@ int main(){
         dev.stick(-.75f,0);CHECK(dev.pad);
         dev.key(false);CHECK(!dev.pad);
         CHECK(std::string(ui::art[0][ui::confirm].cap)=="E"&&std::string(ui::art[1][ui::cancel].cap)=="B");
-        CHECK(ui::art[0][ui::cancel].frame==1&&ui::art[1][ui::secondary].frame==278);
+        CHECK(std::string(ui::art[0][ui::cancel].file)=="KeyEsc"&&std::string(ui::art[1][ui::secondary].file)=="PadX");
         TravelStyle style;
-        std::istringstream source("Width=700\n");
-        CHECK(style.read(source)&&style.gameButtons);
-        style.gameButtons=false;
-        std::istringstream source2("GameButtons=1\n");
-        std::istringstream saved(style.updated(source2));TravelStyle copy;
-        CHECK(copy.read(saved)&&!copy.gameButtons);
+        CHECK(trollBase(21)==0x23aba&&trollBase(22)==0x23abb);
         for(float w:{640.f,1280.f,1920.f,3440.f})for(float h:{480.f,720.f,1080.f,1440.f})
         for(float scale:{.6f,1.f,1.6f})for(float width:{420.f,700.f,1060.f})for(float dx:{-960.f,0.f,960.f}){
             style.width=width;style.scale=scale;style.dx=dx;
@@ -181,7 +229,7 @@ int main(){
         for(auto slot:ui::layout(style,Phase::preview,true,{}).slots)CHECK(!slot.used());
         auto sparse=ui::layout(style,Phase::scene,true,{"title","body",{"yes"},{},{"no"}});
         CHECK(!sparse.slots[ui::secondary].used()&&sparse.slots[ui::cancel].y==116);
-        std::puts("PASS prompt device changes, stick drift, mouse jitter, game-art preference and 2160 layouts");
+        std::puts("PASS prompt device changes, stick drift, mouse jitter, PNG keys and 2160 layouts");
     }
     {
         TravelStyle preset;
@@ -380,7 +428,7 @@ int main(){
         CHECK(avoided>9350&&avoided<9650);
         std::printf("PASS Sneak 100, %s: %d/10000 evaded\n",useVanilla?"vanilla":"ambush",avoided);
     }
-    for(int i=0;i<6;i++)for(unsigned seed=1;seed<=25;seed++){
+    for(int i=0;i<int(names.size());i++)for(unsigned seed=1;seed<=25;seed++){
         Config cfg{100,0,0,12};
         cfg.allowed.fill(false);cfg.allowed[i]=true;
         auto s=begin(cfg,seed);s.advance(60);
@@ -415,7 +463,7 @@ int main(){
         };
         CHECK(sample(0,0).size()==4&&sample(0,0)==sample(28,.31f));
     }
-    std::puts("PASS Sneak (vanilla and attacks), 6 enemy pools, distance-based playback, camera pan and fixed dashes");
+    std::puts("PASS Sneak (vanilla and attacks), 7 enemy pools, distance-based playback, camera pan and fixed dashes");
     Session forced(bound,{0,50,1,6},1);
     forced.act(Action::accept);forced.advance(60);forced.act(Action::accept);
     auto f=finish(forced);CHECK(!f.target.trigger&&f.count>=3);

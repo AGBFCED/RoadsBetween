@@ -22,9 +22,10 @@ struct HudFrame {
     Threat threat;
     int group;
     Card card;
+    Activity work;
     double passed,eta,stopExtra;
     int bounty;
-    bool pad=false,gameArt=false;
+    bool pad=false;
     prompts::Layout keys{};
 };
 std::atomic<std::shared_ptr<const HudFrame>> currentHud;
@@ -118,7 +119,7 @@ RE::NiCamera* findCamera(RE::NiNode* root,int depth=0){
     return nullptr;
 }
 }
-#include "mapbuttons.hpp"
+prompts::Device promptDevice;
 // Suppress the cursor's draw call, including replacement CursorMenu movies.
 // Never force visibility on exit or touch Windows' shared ShowCursor counter.
 std::atomic<bool> hidCursor=false;
@@ -195,9 +196,9 @@ void project(Map* m,Ref* initial=nullptr,double dt=0){
     }
     next->state=trip->state;next->elapsed=trip->elapsed;next->last=trip->last;
     next->vanilla=trip->vanilla;next->threat=trip->threat;next->group=trip->group;
-    next->pad=mapbuttons::device.pad;
+    if(trip->state==Phase::activity)next->work=trip->work;
+    next->pad=promptDevice.pad;
     next->keys=prompts::layout(style,next->state,next->last!=0,next->card);
-    next->gameArt=mapbuttons::sync(m,next->keys,next->pad);
     if(!showRoute){currentHud.store(next);return;}
     auto& projected=next->points;
     if(initial){
@@ -349,54 +350,25 @@ struct Board {
         for(float sign:{-1.f,1.f})bar({cx+.55f*unit,cy},{cx+.25f*unit,cy+sign*.26f*unit},gold,2);
         smf::drawText(draw,nullptr,unit,{cx+unit,top},cream,to.c_str(),nullptr,0,nullptr);
     }
-    // Scaleform is drawn before the HUD. Keep a small window in the panel
-    // behind each game glyph, retaining the full texture's UV coordinates.
     void backdrop(const HudFrame& s,Image skin,float left,float top){
         float width=s.keys.w,height=s.keys.h;
         auto at=[&](float u,float v){return Vec{left+k*u,top+k*v};};
-        auto slice=[&](float u,float v,float r,float b){
-            if(r<=u||b<=v)return;
-            if(textures[skin]){
-                smf::drawImage(draw,textures[skin],at(u,v),at(r,b),{u/width,v/height},{r/width,b/height},
-                    (style.bg&0xff000000)|style.panelTint);
-            }else smf::rect(draw,at(u,v),at(r,b),style.bg,0,0);
-        };
-        if(!s.gameArt){
-            if(textures[skin])slice(0,0,width,height);
-            else box(at(0,0),at(width,height));
-            for(int i=0;i<prompts::count;++i){
-                auto slot=s.keys.slots[i];
-                if(!slot.used())continue;
-                const auto& button=prompts::art[s.pad][i];
-                float radius=!s.pad&&i==prompts::cancel?20.f:12.f;
-                auto tex=textures[std::size(files)+3*int(s.pad)+i];
-                auto a=at(slot.x-radius,slot.y-12),b=at(slot.x+radius,slot.y+12);
-                auto color=slot.enabled?style.iconTint:(style.iconTint&0xffffff)|0x70000000;
-                if(tex)smf::drawImage(draw,tex,a,b,{0,0},{1,1},color);
-                else{
-                    smf::rect(draw,a,b,slot.enabled?cream:muted,(s.pad?12:4)*k,0);
-                    label(left+slot.x*k,top+(slot.y-8)*k,16,2*radius*k-3*k,button.cap,0xff181615);
-                }
+        if(!picture(skin,at(0,0),at(width,height),(style.bg&0xff000000)|style.panelTint))
+            box(at(0,0),at(width,height));
+        for(int i=0;i<prompts::count;++i){
+            auto slot=s.keys.slots[i];
+            if(!slot.used())continue;
+            const auto& button=prompts::art[s.pad][i];
+            float radius=!s.pad&&i==prompts::cancel?20.f:12.f;
+            auto tex=textures[std::size(files)+3*int(s.pad)+i];
+            auto a=at(slot.x-radius,slot.y-12),b=at(slot.x+radius,slot.y+12);
+            auto color=slot.enabled?style.iconTint:(style.iconTint&0xffffff)|0x70000000;
+            if(tex)smf::drawImage(draw,tex,a,b,{0,0},{1,1},color);
+            else{
+                smf::rect(draw,a,b,slot.enabled?cream:muted,(s.pad?12:4)*k,0);
+                label(left+slot.x*k,top+(slot.y-8)*k,16,2*radius*k-3*k,button.cap,0xff181615);
             }
-            return;
         }
-        float previous=0;
-        for(auto& slot:s.keys.slots){
-            if(!slot.used()||slot.y<previous)continue;
-            float y1=slot.y-12,y2=slot.y+12;
-            slice(0,previous,width,y1);
-            float last=0;
-            for(int i=0;i<prompts::count;i++){
-                auto& cell=s.keys.slots[i];
-                if(cell.y!=slot.y)continue;
-                float radius=(!s.pad&&i==prompts::cancel)?21.f:13.f;
-                slice(last,y1,cell.x-radius,y2);
-                last=cell.x+radius;
-            }
-            slice(last,y1,width,y2);
-            previous=y2;
-        }
-        slice(0,previous,width,height);
     }
     void roadChoice(const HudFrame& s){
         const auto& card=s.card;
@@ -432,7 +404,26 @@ struct Board {
         offer(card.second,true);
         offer(card.third,false);
     }
+    void workPanel(const HudFrame& s){
+        const auto& a=s.work;
+        auto area=prompts::panelBox(style,s.keys,w,h);
+        k=area.scale;
+        float width=s.keys.w*k,left=x+area.left,top=y+area.top,mid=left+width*.5f,right=left+width;
+        backdrop(s,textures[eventSkin]?eventSkin:panelSkin,left,top);
+        std::string title=tr(a.title);
+        if(s.journey->previewOnly)title="["+tr("sim")+"]  "+title;
+        label(mid-65*k,top+10*k,style.title,width-178*k,title,gold);
+        label(right-84*k,top+13*k,style.hint,138*k,tr("eta")+"  "+timeText(s.journey->hour*60+a.eta),muted);
+        label(mid,top+44*k,style.text,width-46*k,tr(a.line().c_str()),cream);
+        float f=float(a.fraction()),ybar=top+81*k,lo=left+27*k,hi=right-27*k,pos=lo+(hi-lo)*f;
+        bar({lo,ybar},{hi,ybar},0x9945433d,5);
+        if(f>0)bar({lo,ybar},{pos,ybar},gold,4);
+        if(!icon(progressSkin,{pos,ybar},7))dot({pos,ybar},3.5f,gold);
+        auto status=a.ending?tr("workDone"):tr("working")+"  "+std::to_string(std::min(99,int(f*100)))+"%";
+        label(mid,top+97*k,style.hint,width-42*k,status+"     +"+std::to_string(a.minutes)+tr("min"),gold);
+    }
     void panel(const HudFrame& s){
+        if(s.state==Phase::activity){workPanel(s);return;}
         if(s.state==Phase::scene){roadChoice(s);return;}
         const auto& path=s.journey->route;
         const auto& cfg=s.journey->cfg;
@@ -500,7 +491,6 @@ struct Board {
 void __stdcall renderTravel(){
     auto view=smf::viewport();
     if(!view||!(view->size.x>300&&view->size.y>200))return;
-    mapbuttons::screenSize.store((std::uint64_t(view->size.x)<<32)|std::uint32_t(view->size.y));
     hudReady=true;
     if(smf::blocking())return;
     auto snapshot=currentHud.load();

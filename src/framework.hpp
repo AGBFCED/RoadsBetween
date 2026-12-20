@@ -196,8 +196,6 @@ void interfaceTab(){
     };
     toggle("showTime",style.times);
     toggle("showHints",style.hints);
-    toggle("gameButtons",style.gameButtons);
-    label(tr("buttonNote"));
     toggle("showStops",style.stops);
     if(toggle("usePNG",style.png))refreshTextures=true;
     separator();
@@ -236,7 +234,7 @@ void __stdcall settingsPage(){
     std::unique_lock lock(guard,std::try_to_lock);
     if(!lock)return;
     using namespace smf;
-    label(tr("road")+"   /   0.9.1");
+    label(tr("road")+"   /   0.10.0");
     if(isTravelling()){label(tr("busy"));return;}
     render();
     separator();
