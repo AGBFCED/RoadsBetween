@@ -1,8 +1,8 @@
-// SE 1.5.97 only. Use the same calendar update as the travel path, including
+// Use the same calendar update as the travel path, including
 // any compatible call-site wrapper. Do not combine this with Game.FastTravel.
 using UpdateClock=void (*)(RE::Calendar*,float);
-UpdateClock calendarCall(unsigned id,int offset){
-    auto call=REL::ID(id).address()+offset;
+UpdateClock calendarCall(rb::runtime::Call site){
+    auto call=REL::ID(site.id).address()+site.offset;
     if(*reinterpret_cast<const unsigned char*>(call)!=0xE8)return nullptr;
     int32_t rel;
     std::memcpy(&rel,reinterpret_cast<const void*>(call+1),4);
@@ -16,9 +16,7 @@ UpdateClock calendarCall(unsigned id,int offset){
     return reinterpret_cast<UpdateClock>(target);
 }
 UpdateClock clockAvailable(){
-    auto travel=calendarCall(39373,0x2B1);
-    if(!travel)return nullptr;
-    return travel==calendarCall(35567,0x3A)||travel==calendarCall(39410,0x78)?travel:nullptr;
+    return targetRuntime.clock(calendarCall);
 }
 enum class Stage { closing,checking,move,loading,spawn };
 struct Pending {

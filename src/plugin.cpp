@@ -7,9 +7,28 @@
 #include "style.hpp"
 #include "prompts.hpp"
 #include "mounted.hpp"
+#include "runtime.hpp"
 
 namespace {
 using namespace rb;
+#if defined(ENABLE_SKYRIM_AE) && !defined(ENABLE_SKYRIM_SE)
+static_assert(sizeof(RE::ControlMap)==0x130 && RE::UserEvents::INPUT_CONTEXT_ID::kTotal==18);
+constexpr auto targetRuntime=rb::runtime::ae;
+constexpr REL::Version gameVersion{1,6,1170,0};
+constexpr REL::Version loaderVersion{2,2,6,0};
+#elif defined(ENABLE_SKYRIM_SE) && !defined(ENABLE_SKYRIM_AE)
+static_assert(sizeof(RE::ControlMap)==0x128 && RE::UserEvents::INPUT_CONTEXT_ID::kTotal==17);
+constexpr auto targetRuntime=rb::runtime::se;
+constexpr REL::Version gameVersion{1,5,97,0};
+constexpr REL::Version loaderVersion{2,0,20,0};
+#else
+#error Select exactly one Skyrim runtime for each distribution
+#endif
+static_assert(gameVersion.pack()==targetRuntime.game&&loaderVersion.pack()==targetRuntime.skse);
+static_assert(REL::Module::IsAE()==(targetRuntime.game==rb::runtime::ae.game));
+bool compatible(const SKSE::QueryInterface* api){
+    return api&&targetRuntime.accepts(api->RuntimeVersion().pack(),api->SKSEVersion(),api->IsEditor());
+}
 using Map=RE::MapMenu;
 using Clock=std::chrono::steady_clock;
 using Player=RE::PlayerCharacter;
@@ -342,14 +361,28 @@ void load(Ser* s){
     }
 }
 }
+#ifdef ENABLE_SKYRIM_AE
+// SKSE 2.2.6 reads this before Load. Keep an exact runtime list rather
+// than advertising binary compatibility with every Address Library build.
+extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version=[](){
+    SKSE::PluginVersionData info{};
+    info.PluginName("RoadsBetween");
+    info.AuthorName("AGBFCED");
+    info.PluginVersion({0,12,0,0});
+    info.CompatibleVersions({gameVersion});
+    info.UsesStructsPost629();
+    info.MinimumRequiredXSEVersion(loaderVersion);
+    return info;
+}();
+#endif
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=14;
-    return !skse->IsEditor() && skse->RuntimeVersion()==SKSE::RUNTIME_SSE_1_5_97 &&
-        skse->SKSEVersion()==0x02000140;
+    if(!info)return false;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=15;
+    return compatible(skse);
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* skse){
     try{
-        if(!std::ifstream("Data/SKSE/Plugins/version-1-5-97-0.bin",std::ios::binary))return false;
+        if(!compatible(skse)||!std::ifstream(targetRuntime.addressFile,std::ios::binary))return false;
         SKSE::Init(skse);
         auto folder=SKSE::log::log_directory();
         if(!folder)return false;
@@ -390,7 +423,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.11.1 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.12.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

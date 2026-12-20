@@ -35,12 +35,12 @@ unsigned routeParent(unsigned id){
 }
 unsigned arrivalWorld=0;
 bool inVehicle(Player* p){
-    return p&&(p->IsOnMount()||p->GetSitSleepState()!=RE::SIT_SLEEP_STATE::kNormal);
+    return p&&(p->IsOnMount()||p->AsActorState()->GetSitSleepState()!=RE::SIT_SLEEP_STATE::kNormal);
 }
 bool eligible(Player* p){
     return p&&worldOf(p)&&p->GetParentCell()&&!p->GetParentCell()->IsInteriorCell()&&
         !inVehicle(p)&&!p->IsDead()&&!p->IsInCombat()&&!p->IsOverEncumbered()&&
-        !p->IsInKillMove()&&!p->IsSwimming()&&RE::ControlMap::GetSingleton()->IsMovementControlsEnabled();
+        !p->IsInKillMove()&&!p->AsActorState()->IsSwimming()&&RE::ControlMap::GetSingleton()->IsMovementControlsEnabled();
 }
 bool discovered(Ref* ref){
     auto ex=ref ? ref->extraList.GetByType<RE::ExtraMapMarker>():nullptr;
@@ -171,7 +171,7 @@ bool beginRoute(Ref* marker){
     }
     startHour=cal->GetHour();startDay=cal->GetDaysPassed();
     auto opts=settings;opts.seconds=animationSeconds(route->total(),seconds,shortTenths);opts.bandits=encounters;opts.vanilla=vanillaEvents;
-    opts.sneak=int(std::lround(std::clamp(p->GetBaseActorValue(RE::ActorValue::kSneak),0.f,100.f)));
+    opts.sneak=int(std::lround(std::clamp(p->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kSneak),0.f,100.f)));
     opts.avoid=evasion(float(opts.sneak));
     if(encounters&&opts.maxEncounters>0){
         const auto story=roadStory(p,startDay);

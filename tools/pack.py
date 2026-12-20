@@ -1,24 +1,54 @@
 from pathlib import Path
 import ctypes as c
-import re, zipfile
+import argparse, re, struct, zipfile
 
-dll=Path("build/outvs/Release/RoadsBetween.dll")
+VERSION="0.12.0"
+TARGETS={
+    "1.5.97":(0x01050610,0x02000140,"version-1-5-97-0.bin"),
+    "1.6.1170":(0x01064920,0x02020060,"versionlib-1-6-1170-0.bin"),
+}
+
 class Query(c.Structure):
     _fields_=[('skse',c.c_uint),('runtime',c.c_uint),('editor',c.c_uint),('isEditor',c.c_uint),('unused',c.c_void_p*4)]
 class Info(c.Structure):
     _fields_=[('version',c.c_uint),('name',c.c_char_p),('release',c.c_uint)]
-def smoke():
+def smoke(dll,game):
+    runtime,skse,db=TARGETS[game]
+    raw=dll.read_bytes()
+    for version,(_,_,file) in TARGETS.items():
+        assert (file.encode() in raw)==(version==game),file
     api=c.CDLL(str(dll.resolve()))
     q=api.SKSEPlugin_Query
     q.argtypes=[c.POINTER(Query),c.POINTER(Info)]
     q.restype=c.c_bool
-    assert api.SKSEPlugin_Load
+    load=api.SKSEPlugin_Load
+    load.argtypes=[c.POINTER(Query)]
+    load.restype=c.c_bool
     info=Info()
-    for skse,runtime,editor,expected in [(0x2000140,0x1050610,0,True),(0x2000140,0x1060000,0,False),
-            (0x2000130,0x1050610,0,False),(0x2000140,0x1050610,1,False)]:
-        assert q(c.byref(Query(skse,runtime,0,editor)),c.byref(info))==expected
-        assert info.name==b'RoadsBetween' and info.release==14
-    print('PASS Windows x64 DLL load + SKSE query, including negative tests')
+    cases=[(r,s,0) for r,_,_ in TARGETS.values() for _,s,_ in TARGETS.values()]
+    cases.extend([(runtime,skse,1),(runtime,skse-16,0),(0x01064921,skse,0),
+                  (0x010649B0,skse,0),(0x01062800,skse,0),(0x01070680,skse,0)])
+    for r,s,editor in cases:
+        expected=(r,s,editor)==(runtime,skse,0)
+        query=Query(s,r,0,editor)
+        assert q(c.byref(query),c.byref(info))==expected,(game,r,s,editor)
+        assert info.name==b'RoadsBetween' and info.release==15
+        # Stop before SKSE::Init. Never initialise the engine with a fake interface.
+        if not expected:
+            assert not load(c.byref(query))
+    assert not load(None)
+    if game=="1.6.1170":
+        # SKSE 2.2.6 checks the data export even if Query is never called.
+        metadata=bytes((c.c_ubyte*0x350).in_dll(api,"SKSEPlugin_Version"))
+        assert struct.unpack_from("<II",metadata)==(1,0x000c0000)
+        assert metadata[8:264].split(b"\0")[0]==b"RoadsBetween"
+        assert struct.unpack_from("<II",metadata,0x304)==(0,4)
+        assert struct.unpack_from("<16I",metadata,0x30c)==(runtime,)+(0,)*15
+        assert struct.unpack_from("<I",metadata,0x34c)==(skse,)
+    else:
+        assert not hasattr(api,"SKSEPlugin_Version")
+    print("PASS",game,db,"x64 exports, runtime and SKSE version gates")
+
 def check_translations():
     keys=[]
     for lang in ['en','ko']:
@@ -41,30 +71,37 @@ def check_translations():
         required=set(re.findall(r'"([a-zA-Z]+)"',Path('src',src).read_text(encoding='utf8')))
         assert required<=keys[0],required-keys[0]
 if __name__=='__main__':
-    smoke()
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--se",type=Path,default=Path("build/outvs"))
+    parser.add_argument("--ae",type=Path,default=Path("build/outae"))
+    args=parser.parse_args()
+    binaries={v:folder/"Release/RoadsBetween.dll" for v,folder in zip(TARGETS,(args.se,args.ae))}
+    for game,dll in binaries.items():smoke(dll,game)
     check_translations()
     Path('dist').mkdir(exist_ok=True)
     root='SKSE/Plugins/'
     skins=[Path("Interface/RoadsBetween/Textures",part+".png") for part in ("Panel","Encounter","Traveller","Progress","Stop")]
     skins.extend(Path("Interface/RoadsBetween/Textures/Buttons",part+".png") for part in ("KeyE","KeyR","KeyEsc","PadA","PadX","PadB"))
     assert all(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in skins)
-    archive=Path('dist/RoadsBetween-0.11.1-MO2.zip')
-    with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
-        z.write(dll,root+dll.name)
-        for p in skins:z.write(p,p.as_posix())
-        z.write("Interface/RoadsBetween/Travel.ini")
-        for name in ['RoadsBetween.ini','ko.txt','en.txt']:
-            z.write(Path('data')/name,root+'RoadsBetween/'+name)
-        for name in ['spdlog','rapidcsv','lib','zlib']:
-            z.write(Path('build')/name/'LICENSE',root+'RoadsBetween/licenses/'+name+'.txt')
-        for doc in ['README.md','BUILD.md','ENCOUNTERS.md','CHANGELOG.md']:
-            z.write(doc,root+'RoadsBetween/'+doc)
-    with zipfile.ZipFile(archive) as z:
-        assert not z.testzip() and all(n.startswith((root,"Interface/RoadsBetween/")) for n in z.namelist())
-        assert not any(n.lower().endswith((".pex",".psc",".esp",".esl",".esm")) for n in z.namelist())
-        assert z.read(root+dll.name)==dll.read_bytes()
-    print('PASS MO2',archive)
-    source=Path('dist/RoadsBetween-0.11.1-source.zip')
+    for game,dll in binaries.items():
+        archive=Path(f"dist/RoadsBetween-{VERSION}-Skyrim-{game}-MO2.zip")
+        with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+            z.write(dll,root+dll.name)
+            for p in skins:z.write(p,p.as_posix())
+            z.write("Interface/RoadsBetween/Travel.ini")
+            for name in ['RoadsBetween.ini','ko.txt','en.txt']:
+                z.write(Path('data')/name,root+'RoadsBetween/'+name)
+            for name in ['spdlog','rapidcsv','lib','zlib']:
+                z.write(Path('build')/name/'LICENSE',root+'RoadsBetween/licenses/'+name+'.txt')
+            for doc in ['README.md','BUILD.md','ENCOUNTERS.md','CHANGELOG.md']:
+                z.write(doc,root+'RoadsBetween/'+doc)
+        with zipfile.ZipFile(archive) as z:
+            assert not z.testzip() and all(n.startswith((root,"Interface/RoadsBetween/")) for n in z.namelist())
+            assert not any(n.lower().endswith((".pex",".psc",".esp",".esl",".esm")) for n in z.namelist())
+            assert z.read(root+dll.name)==dll.read_bytes()
+            assert z.read(skins[2].as_posix())==skins[2].read_bytes()
+        print('PASS MO2',archive)
+    source=Path(f"dist/RoadsBetween-{VERSION}-source.zip")
     files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','CHANGELOG.md','.gitignore','CMakeLists.txt','build.cmd']]
     files.extend(skins+[Path("tools/skin.ps1"),Path("tools/buttons.ps1")])
     for directory in ['src','tests','tools','data']:

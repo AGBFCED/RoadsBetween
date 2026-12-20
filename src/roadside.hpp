@@ -142,8 +142,8 @@ void prepareStories(Player* player,Plan& road,Config& cfg){
         if(value>=0&&value<=1000000)r.ironValue=value;
     }
     spdlog::info("road context player side {} | iron value {}",r.side,r.ironValue);
-    r.speech=int(std::clamp(player->GetActorValue(RE::ActorValue::kSpeech),0.f,100.f));
-    r.alchemy=int(std::clamp(player->GetActorValue(RE::ActorValue::kAlchemy),0.f,100.f));
+    r.speech=int(std::clamp(player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeech),0.f,100.f));
+    r.alchemy=int(std::clamp(player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kAlchemy),0.f,100.f));
     if(r.sample){
         cfg.force=0;cfg.bandits=cfg.vanilla=false;
         r.suppressed=true;

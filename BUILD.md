@@ -15,6 +15,15 @@ git clone --depth 1 --branch v1.3.2 https://github.com/madler/zlib.git build/zli
 
 MSVC 14.32 x64 Release, 동적 MSVC 런타임을 사용했다. 별도 C++ 런타임이 필요할 때는 Microsoft Visual C++ 2015–2022 x64 Redistributable이 필요하다. 빌드는 JSON을 검사한 뒤 C++ 헤더를 생성하고, 테스트와 DLL 로드 검사 후 dist에 MO2 ZIP을 만든다. 라이브러리 고지는 설치본의 licenses에 포함한다.
 
+## 게임 버전별 빌드와 검증
+
+build.cmd는 1.5.97용 build/outvs와 Steam 1.6.1170용 build/outae를 따로 구성한다. RB_AE=OFF는 SE 전용, RB_AE=ON은 AE 전용이다. AE 구성에서는 CommonLibSSE와 플러그인 양쪽에 SKYRIM_SUPPORT_AE를 적용해 추가 입력 컨텍스트를 반영한다. 두 구성 모두 ControlMap 크기와 컨텍스트 개수를 컴파일 시 확인한다.
+
+- 1.5.97은 SKSE64 2.0.20과 SE용 주소 파일을 사용한다.
+- Steam 1.6.1170은 [SKSE64 2.2.6](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64_common/skse_version.h)과 AE용 주소 파일을 사용한다. SKSEPlugin_Version에서 이 런타임만 선언하고 1.6.629 이후 구조를 사용한다고 표시한다. [로더의 판정 기준](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64/PluginManager.cpp)에 따라 Load에서도 게임과 SKSE 버전을 확인한다.
+- src/runtime.hpp에 두 버전의 시간 갱신 호출 위치를 분리했다. 이동 시 사용하는 함수가 다른 호출 위치 한 곳 이상과 일치할 때만 실제 여행을 허용한다. 테스트에서는 모의 호출로 누락과 불일치가 거부되는지 검사한다.
+- 설치 ZIP은 dist 폴더의 게임 버전별 파일을 사용한다. 둘을 동시에 설치하지 않는다. 실제 검수는 각 런타임에서 메뉴 등록, 게임 시계 연결, 미리보기, 일반 도착, 자정 경과, 중단, 조우 순으로 진행한다. 로그에서 게임 버전과 Calendar callsites validated 결과를 확인한다.
+
 ## 스킨
 
 `tools/skin.ps1`을 실행하면 배포용 PNG 원본을 build/skin에 생성한다. 배포에는 Interface/RoadsBetween/Textures의 그림을 사용한다. 게임 실행 중에는 SKSE Menu Framework의 렌더링 콜백에서 텍스처를 읽고 같은 경로의 캐시를 교체한다.
@@ -57,8 +66,8 @@ python tests/check_data.py $master
 
 - `tests/road.cpp`는 게임 없이 경로 보간, 양방향 출발, 중단, 중복 확정 거부, 회피, 재출발, 시간 차감, 자정 및 프레임 독립성을 검증한다. 150분과 사건 60분은 고정 시험 데이터다. 게임의 실제 시각을 측정한 결과로 해석하면 안 된다.
 - `tests/check_data.py`는 두 방향의 매복 좌표, 69개 경로점, 잘못된 데이터 거부, Skyrim.esm의 세 레벨 목록을 확인한다. 기본 게임 위에서 작동하는 추가 모드는 읽지 않는다.
-- `tools/pack.py`는 Windows에서 DLL을 열어 export와 모의 SKSEPlugin_Query를 실행한다. SKSEPlugin_Load, 메인 메뉴 초기화, 게임 스레드 동작은 게임을 실행해 확인해야 한다. README의 검수가 남아 있다.
-- SE 1.5.97에서 [CommonLibSSE NG](https://github.com/CharmedBaryon/CommonLibSSE-NG), [Papyrus Extender의 확인 처리](https://github.com/powerof3/PapyrusExtenderSSE/blob/master/src/Game/HookedEventHandler.cpp), [Engine Fixes의 달력 호출 위치](https://github.com/aers/EngineFixesSkyrim64/blob/master/src/fixes/calendar_skipping.h)를 참조했다. Papyrus Extender와 Engine Fixes는 필수 설치물이 아니다. 게임 리소스와 지도 캡처는 패키지에 포함하지 않는다.
+- `tools/pack.py`는 두 DLL의 export, 모의 SKSEPlugin_Query, 호환되지 않는 버전의 Load 거부와 AE 버전 정보를 검사한다. 정상적인 SKSEPlugin_Load 초기화와 게임 스레드 동작은 게임을 실행해 확인해야 한다. README의 검수가 남아 있다.
+- [CommonLibSSE NG](https://github.com/CharmedBaryon/CommonLibSSE-NG), [Papyrus Extender의 확인 처리](https://github.com/powerof3/PapyrusExtenderSSE/blob/master/src/Game/HookedEventHandler.cpp), [Engine Fixes의 달력 호출 위치](https://github.com/aers/EngineFixesSkyrim64/blob/master/src/fixes/calendar_skipping.h)를 참조했다. Papyrus Extender와 Engine Fixes는 필수 설치물이 아니다. 게임 리소스와 지도 캡처는 패키지에 포함하지 않는다.
 
 ## 0.11.1 검문과 수리, 행동 진행 및 습격 검증
 

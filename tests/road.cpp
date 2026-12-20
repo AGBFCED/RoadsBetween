@@ -3,6 +3,7 @@
 #include "style.hpp"
 #include "prompts.hpp"
 #include "mounted.hpp"
+#include "runtime.hpp"
 #include <sstream>
 #include <cstdio>
 #include <cstdlib>
@@ -181,6 +182,25 @@ void storiesTest(){
     std::puts("PASS 12 roadside stories, 72 paths, short previews, conditions, contact, ledger and delays");
 }
 int main(){
+    using namespace rb::runtime;
+    CHECK(se.accepts(0x01050610,0x02000140,false)&&ae.accepts(0x01064920,0x02020060,false));
+    CHECK(!ae.accepts(se.game,se.skse,false)&&!se.accepts(ae.game,ae.skse,false));
+    CHECK(!ae.accepts(ae.game,ae.skse,true)&&!ae.accepts(0x01064921,ae.skse,false));
+    for(auto target:{se,ae}){
+        bool steamAE=target.game==ae.game;
+        int travel=1,frame=1,wait=2;
+        auto mock=[&](Call c){
+            if(c.id==(steamAE?40445u:39373u)&&c.offset==(steamAE?0x268u:0x2B1u))return travel;
+            if(c.id==(steamAE?36566u:35567u)&&c.offset==0x3A)return frame;
+            if(c.id==(steamAE?40485u:39410u)&&c.offset==0x78)return wait;
+            CHECK(false);return 0;
+        };
+        CHECK(target.clock(mock)==1);
+        frame=2;CHECK(!target.clock(mock));
+        wait=1;CHECK(target.clock(mock)==1);
+        travel=0;CHECK(!target.clock(mock));
+    }
+    std::puts("PASS SE/AE runtime isolation and simulated calendar callers");
     storiesTest();
     CHECK(civilWarSide(false,false,1)==0&&civilWarSide(true,false,2)==1&&civilWarSide(false,true,1)==2);
     CHECK(civilWarSide(true,true,2)==2&&civilWarSide(true,true,0)==0);

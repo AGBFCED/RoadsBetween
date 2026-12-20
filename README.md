@@ -1,21 +1,28 @@
-# 길 위의 스카이림 · Roads Between 0.11.1
+# 길 위의 스카이림 · Roads Between 0.12.0
 
 스카이림의 전체 지도에서 발견한 목적지를 고르면 경로와 도착 예정 시각이 표시된다. 이동 중에 정차하거나 길가의 사건을 살펴볼 수 있다. 기본 설정은 **실제 이동**이다. 이번 버전은 게임 내 검수 전이므로 처음에는 따로 저장한 세이브로 확인하는 것을 권장한다.
 
-[MO2 설치 ZIP](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.11.1/RoadsBetween-0.11.1-MO2.zip) · [릴리스](https://github.com/AGBFCED/RoadsBetween/releases/tag/v0.11.1) · [인카운터 기획서](ENCOUNTERS.md) · [변경 이력](CHANGELOG.md) · [빌드와 검증](BUILD.md)
+[릴리스](https://github.com/AGBFCED/RoadsBetween/releases/tag/v0.12.0) · [인카운터 기획서](ENCOUNTERS.md) · [변경 이력](CHANGELOG.md) · [빌드와 검증](BUILD.md)
+
+## 내 게임에 맞는 다운로드
+
+**SkyrimSE.exe → 속성 → 자세히 → 파일 버전**을 확인하고, 아래 두 설치 파일 중 하나만 활성화한다. 두 패키지는 같은 위치에 DLL을 설치한다.
+
+| Steam 게임 버전 | MO2 설치 ZIP | SKSE64 | Address Library 파일 |
+| --- | --- | --- | --- |
+| **1.6.1170** | [1.6.1170용 다운로드](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.12.0/RoadsBetween-0.12.0-Skyrim-1.6.1170-MO2.zip) | [2.2.6](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64_common/skse_version.h) | AE · `versionlib-1-6-1170-0.bin` |
+| **1.5.97** | [1.5.97용 다운로드](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.12.0/RoadsBetween-0.12.0-Skyrim-1.5.97-MO2.zip) | 2.0.20 | SE · `version-1-5-97-0.bin` |
+
+두 버전 모두 [SKSE64](https://skse.silverlock.org/), [Address Library](https://www.nexusmods.com/skyrimspecialedition/mods/32444), [SKSE Menu Framework 3](https://www.nexusmods.com/skyrimspecialedition/mods/120352)이 필요하다. GOG, VR과 표에 없는 게임 버전은 지원하지 않는다.
 
 ## 이번 버전의 변경점
 
-빠른 이동 버튼과 설명을 묶어 패널 중앙에 표시한다. 키보드와 패드의 아이콘 너비, 현재 글꼴과 문구 길이를 반영한다. 이야기 선택지는 버튼과 보상 열을 맞추고, 좁은 화면에서는 글자를 줄이기 전에 열 간격부터 좁힌다.
-
-검문소에서 소속을 밝히면 바닐라 내전 팩션과 점령군에 따라 결과가 달라진다. 짐마차는 철 주괴가 없어도 수리할 수 있다. **인카운터**에서 습격과 이야기별로 확률을 조절할 수 있다.
-
-여행 중에는 기존 지도 UI를 숨긴다. 행동 게이지가 차면 결말과 확인 버튼을 표시한다. **E 또는 패드 A**를 눌러 다음 선택지, 현장 하차 또는 여행으로 넘어간다.
+1.6.1170 전용 DLL에 해당 버전의 게임 시계, 입력 상태와 캐릭터 정보 처리를 적용했다. 두 버전 모두 금색 테두리의 후드 쓴 여행자를 지도 이동 아이콘으로 사용한다. 게임 내에서 **UI → PNG 스킨 사용**을 켜야 보인다.
 
 ## 설치 및 첫 여행
 
-1. Skyrim SE 1.5.97, SKSE64 2.0.20, Address Library SE의 `version-1-5-97-0.bin`, [SKSE Menu Framework 3](https://www.nexusmods.com/skyrimspecialedition/mods/120352)이 필요하다. 한글을 표시하려면 프레임워크에서 한글 폰트를 사용한다.
-2. MO2에서 `RoadsBetween-0.11.1-MO2.zip`을 설치한 후 켜고 SKSE로 실행한다. 구성은 SKSE와 Interface 두 폴더다. ESP와 파피루스 스크립트가 없다. 0.5.0에서 업데이트할 때는 개인 설정과 스킨을 먼저 백업하고 MO2의 **교체**로 설치한다. 병합하면 예전 마차 스크립트가 남는다.
+1. 게임 버전에 맞는 선행 모드를 설치한다. 한글을 표시하려면 프레임워크에서 한글 폰트를 사용한다.
+2. 위에서 선택한 ZIP을 MO2에서 설치하고 SKSE로 실행한다. 설정과 개인 스킨은 먼저 백업한다. 패키지는 SKSE와 Interface 두 폴더로 구성되며 별도 ESP와 파피루스 스크립트가 없다. 0.5.0에서 업데이트할 때는 예전 마차 스크립트가 남지 않도록 **교체**로 설치한다.
 3. SKSE Menu Framework를 열고 **Roads Between → 기본 설정**으로 들어간다. 열기 키는 프레임워크 설정을 따른다. 경로 데이터의 본토 숫자가 0보다 크고 게임 시계 연결이 ‘정상’인지 확인한다. 실제 이동을 원하면 ‘모의 여행’을 꺼 둔다.
 4. 야외에서 전체 지도를 연다. 이미 발견한 목적지를 선택하고 기존 빠른 이동 확인창에서 ‘예’를 누른다. 경로가 보이면 **E**를 다시 눌러 출발한다. 플레이어 아이콘에서 목적지까지 전체 지도 위에 직접 경로가 표시된다. 경로가 화면 밖으로 이어지면 화면 안쪽 구간만 보인다. 여행 안내창과 사건 선택창은 항상 화면 하단에 표시된다.
 5. 사건이나 정차로 내리면 해당 지점까지의 시간만 반영된다. 원래 목적지를 다시 고르면 현재 위치에서 경로를 새로 계산한다.
@@ -73,7 +80,7 @@ MO2에서 RoadsBetween 폴더를 열어 **Interface/RoadsBetween/Textures** 안�
 | --- | --- | --- |
 | Panel.png | 1400×210 | 일반 여행 패널 |
 | Encounter.png | 1400×210 | 사건 선택 패널 |
-| Traveller.png | 128×128 | 이동하는 체스 폰 |
+| Traveller.png | 128×128 | 후드를 쓴 여행자 아이콘 |
 | Stop.png | 64×64 | 중간 정차점 |
 | Progress.png | 64×64 | 진행 막대 위 표식 |
 | Buttons/KeyE.png · KeyR.png | 144×144 | 키보드 확인 · 두 번째 선택 |

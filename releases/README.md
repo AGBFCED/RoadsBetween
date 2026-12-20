@@ -1,23 +1,29 @@
-# Roads Between 0.11.1 · 빠른 이동 버튼 정렬과 인카운터 개선
+# Roads Between 0.12.0 · Steam 1.6.1170 지원
 
-**설치 파일은 [RoadsBetween-0.11.1-MO2.zip](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.11.1/RoadsBetween-0.11.1-MO2.zip)입니다.** MO2의 ‘파일에서 모드 설치’로 ZIP을 선택하세요. 기존 설정과 교체한 PNG는 업데이트 전에 백업해 주세요.
+**SkyrimSE.exe의 파일 버전에 맞는 ZIP 하나만 설치하세요.** 두 패키지는 같은 경로에 버전별 DLL을 설치합니다. 기존 사용자 설정과 개인 스킨은 먼저 백업하세요.
 
-Skyrim SE 1.5.97, SKSE64 2.0.20, Address Library SE와 SKSE Menu Framework 3이 필요합니다. 한글은 프레임워크의 한글 지원 글꼴을 사용합니다. 지역 추가 모드나 별도의 ESP, 파피루스 스크립트는 필요하지 않습니다.
+| 게임 버전 | MO2 설치 파일 | SKSE64 | Address Library |
+| --- | --- | --- | --- |
+| **Steam 1.6.1170** | [1.6.1170용 ZIP](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.12.0/RoadsBetween-0.12.0-Skyrim-1.6.1170-MO2.zip) | [2.2.6](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64_common/skse_version.h) | AE |
+| **Steam 1.5.97** | [1.5.97용 ZIP](https://github.com/AGBFCED/RoadsBetween/releases/download/v0.12.0/RoadsBetween-0.12.0-Skyrim-1.5.97-MO2.zip) | 2.0.20 | SE |
 
-## 달라진 점
+공통 선행 모드는 [SKSE64](https://skse.silverlock.org/), [Address Library](https://www.nexusmods.com/skyrimspecialedition/mods/32444), [SKSE Menu Framework 3](https://www.nexusmods.com/skyrimspecialedition/mods/120352)입니다. GOG와 VR은 지원하지 않습니다.
 
-- **버튼 정렬**  출발·취소, 정차, 습격과 행동 완료 안내를 아이콘과 문구의 실제 폭에 맞춰 가운데 배치합니다. 인카운터 선택지의 키와 보상은 열을 맞춰 표시합니다.
-- **검문소**  바닐라 내전 소속과 영지 점령군을 비교합니다. 적군에게 소속을 밝히면 병사 2명과 전투에 들어갑니다. 무소속은 신원 확인에 20분이 걸립니다.
-- **짐마차**  수리 선택지를 하나로 합쳤습니다. 철 주괴 1개를 쓰면 30분에 45골드와 주괴 기본 가치를 받습니다. 주괴가 없어도 60분에 45골드를 받을 수 있습니다.
-- **여행 화면**  여행 중 기존 지도 UI를 감춥니다. 행동 게이지가 차면 결말을 읽고 E 또는 패드 A로 계속할 수 있습니다.
-- **사건별 확률**  SKSE Menu Framework의 인카운터 메뉴에서 습격 7종과 이야기 12종에 개별 확률을 설정할 수 있습니다. 기존 설정은 공통 확률을 유지합니다.
+## 변경 내용
+
+- 1.6.1170용 DLL에 전용 로딩 정보, 입력 상태와 캐릭터 데이터 처리, 게임 시계 연결을 적용했습니다.
+- 1.5.97용 DLL도 함께 제공합니다. 두 패키지 모두 금색 테두리의 후드 여행자 아이콘을 기본으로 사용합니다. **UI → PNG 스킨 사용**에서 표시할 수 있습니다.
+- 기존 경로와 인카운터, 설정 파일 및 저장 데이터 형식은 유지했습니다.
 
 ## 검증 범위
 
-버튼 배치 864개 조합, 화면 크기와 배율별 배치, 시간 소모 행동 24개, 사건 및 정산 로직과 DLL 로딩을 자동 검사했습니다. 원본 경로 시험에서 본토 347개 중 339개, 솔스타임 52개 중 48개 경로가 연결됐습니다. 경로 탐색 방식은 유지했습니다. 실제 게임 내 화면과 전투는 검수 전입니다.
+두 DLL의 x64 로딩, SKSE 버전 판정, 호환되지 않는 조합의 거부, 1.6.1170의 플러그인 버전 정보와 모의 시계 연결을 검사했습니다. 두 ZIP에 포함된 여행자 PNG가 원본과 일치하는 것도 확인했습니다.
 
-[설치 안내](https://github.com/AGBFCED/RoadsBetween/blob/v0.11.1/README.md) · [인카운터 기획서](https://github.com/AGBFCED/RoadsBetween/blob/v0.11.1/ENCOUNTERS.md) · [변경 이력](https://github.com/AGBFCED/RoadsBetween/blob/v0.11.1/CHANGELOG.md)
+**두 버전 모두 이번 빌드의 실제 게임 실행 검수는 남아 있습니다.** 처음에는 별도로 저장한 뒤 기본 설정에서 게임 시계 연결과 모의 여행을 확인해 주세요.
+
+[설치 안내](https://github.com/AGBFCED/RoadsBetween/blob/v0.12.0/README.md) · [변경 이력](https://github.com/AGBFCED/RoadsBetween/blob/v0.12.0/CHANGELOG.md) · [검증 절차](https://github.com/AGBFCED/RoadsBetween/blob/v0.12.0/BUILD.md)
 
 ## 설치 ZIP SHA-256
 
-`861b67287824ad4e5d1a1c4a3fc4cc376ab654d20ab0104a7a98ea8c42661d5a`
+- 1.6.1170 · `79a57b257a304ec3d84d14d70cb5bc6c54e3d3e4ab06ff078e7e22bdc8f6839d`
+- 1.5.97 · `a97c3ed7d4229b9938bd13d02347aacd0e2c5f14d57438ddae1ff9acc11b189e`
