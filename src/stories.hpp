@@ -16,9 +16,29 @@ struct Site {
     int owner=0,bounty=0;
     unsigned merchant=0,dragon=0,guard=0;
 };
+// A value of -1 keeps a type in the shared default roll. 0..100 is its own roll.
+template<size_t N> constexpr auto inheritedRates(){
+    std::array<int,N> values{};values.fill(-1);return values;
+}
+constexpr int civilWarSide(bool imperial,bool sons,int allegiance){
+    if(imperial!=sons)return imperial?1:2;
+    if(imperial&&(allegiance==1||allegiance==2))return allegiance;
+    return 0;
+}
+constexpr bool enemies(int side,int owner){
+    return (side==1&&owner==2)||(side==2&&owner==1);
+}
 struct JourneyRules {
     int chance=0,sample=0;
     std::array<bool,13> allow{};
+    std::array<int,13> rates=inheritedRates<13>();
+    bool suppressed=false;
+    int ironValue=7;
+    bool hasStories()const{
+        if(suppressed)return false;
+        for(size_t i=1;i<allow.size();i++)if(allow[i]&&(rates[i]<0?chance:rates[i])>0)return true;
+        return false;
+    }
     int speech=0,alchemy=0,side=0,memory=0;
     double start=0;
     bool clear=false,storm=false,rain=false,ash=false,war=false;
@@ -71,7 +91,7 @@ struct Tales {
         switch(t){
         case Tale::stranger:return zone&&site.isolated;
         case Tale::snow:return rules.storm&&site.pass&&zone;
-        case Tale::checkpoint:return rules.war&&site.road&&site.owner!=0;
+        case Tale::checkpoint:return rules.war&&site.road&&site.owner!=0&&(!enemies(rules.side,site.owner)||zone);
         case Tale::cart:return site.road&&hour>=7&&hour<19;
         case Tale::caravan:return site.merchant&&remaining>12;
         case Tale::tracks:return site.forest&&zone&&hour>=4&&hour<9;

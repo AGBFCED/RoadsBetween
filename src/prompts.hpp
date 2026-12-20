@@ -23,10 +23,13 @@ struct Layout {
     float w,h;
     Slot slots[count]{};
 };
-inline Layout layout(const TravelStyle& style,Phase state,bool canStop,const Card& card){
+inline Layout layout(const TravelStyle& style,Phase state,bool canStop,const Card& card,bool complete=false){
     float w=style.width;
     Layout p{w,float(48+(style.times?25:0)+(style.hints?38:0))};
-    if(state==Phase::activity)p.h=132;
+    if(state==Phase::activity){
+        p.h=132;
+        if(complete)p.slots[confirm]={w*.54f,107};
+    }
     else if(state==Phase::scene){
         p.h=88;
         Option choices[]={card.first,card.second,card.third};

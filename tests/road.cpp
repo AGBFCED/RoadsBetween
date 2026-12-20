@@ -52,8 +52,9 @@ void choose(Session& s,Action a){
     CHECK(s.state==Phase::activity&&s.work.fraction()==1&&s.work.ending&&s.work.line().size()&&!s.take());
     CHECK(eq(s.route.total()+s.tales.delay,end));
     auto settled=s.tales.ledger.delta;
-    s.advance(2.1);CHECK(s.work.ending&&s.state==Phase::activity);
-    s.advance(.2);CHECK(s.state!=Phase::activity&&settled==s.tales.ledger.delta&&before==s.elapsed);
+    s.advance(999);s.act(Action::stop);s.act(Action::back);
+    CHECK(s.work.ending&&s.state==Phase::activity);
+    s.act(Action::accept);CHECK(s.state!=Phase::activity&&settled==s.tales.ledger.delta&&before==s.elapsed);
 }
 void storiesTest(){
     for(int id=1;id<=12;++id){
@@ -80,11 +81,15 @@ void storiesTest(){
     }
     {
         auto s=scene(Tale::cart);
-        s.cfg.stories.stock[iron]=0;CHECK(!s.card().second.available);
-        choose(s,Action::stop);CHECK(s.tales.beat==Beat::opening&&s.tales.delay==0);
-        s.cfg.stories.stock[iron]=1;choose(s,Action::stop);CHECK(s.tales.delay==5);
+        s.cfg.stories.stock[iron]=0;
+        CHECK(!s.card().second.label&&s.card().first.minutes==60&&s.card().first.amount==45);
+        s.act(Action::stop);CHECK(s.state==Phase::scene&&s.tales.delay==0);
         choose(s,Action::accept);s.advance(20);
-        auto a=finish(s);CHECK(a.target.minutes==155&&a.ledger.delta[iron]==-1&&a.ledger.delta[gold]==75);
+        auto a=finish(s);CHECK(a.target.minutes==210&&a.ledger.delta[iron]==0&&a.ledger.delta[gold]==45);
+        s=scene(Tale::cart);s.cfg.stories.stock[iron]=1;s.cfg.stories.ironValue=14;
+        CHECK(!s.card().second.label&&s.card().first.minutes==30&&s.card().first.amount==59);
+        choose(s,Action::accept);s.advance(20);
+        a=finish(s);CHECK(a.target.minutes==180&&a.ledger.delta[iron]==-1&&a.ledger.delta[gold]==59);
         CHECK(!a.ledger.fits(Bag{}));
         auto cancel=scene(Tale::cart);choose(cancel,Action::accept);choose(cancel,Action::accept);
         choose(cancel,Action::back);CHECK(cancel.state==Phase::cancelled&&!cancel.take());
@@ -131,7 +136,7 @@ void storiesTest(){
     }
     {
         auto s=scene(Tale::prisoner);
-        auto& r=s.cfg.stories;r.chance=100;r.war=true;r.speech=45;r.allow[numberOf(Tale::checkpoint)]=true;
+        auto& r=s.cfg.stories;r.chance=100;r.war=true;r.side=2;r.speech=45;r.allow[numberOf(Tale::checkpoint)]=true;
         auto& site=s.route.steps[2].site;site.owner=2;site.road=true;site.guard=42;
         choose(s,Action::accept);choose(s,Action::accept);s.advance(30);
         CHECK(s.tales.active==Tale::checkpoint&&s.speechOdds()==50&&s.encountersSeen==2);
@@ -167,16 +172,59 @@ void storiesTest(){
         CHECK(s.tales.warning&&s.tales.delay==25&&s.tales.ledger.delta[healing]==0);
         s=scene(Tale::snow);choose(s,Action::accept);choose(s,Action::stop);
         CHECK(s.tales.warning&&s.tales.delay==10);
-        s=scene(Tale::checkpoint);s.route.steps[1].site.bounty=100;
+        s=scene(Tale::checkpoint);s.route.steps[1].site.bounty=100;s.route.steps[1].site.owner=1;s.cfg.stories.side=1;
         choose(s,Action::accept);choose(s,Action::accept);
         CHECK(s.tales.delay==45&&s.state==Phase::running);
-        CHECK(timedChoices.size()==23);
+        CHECK(timedChoices.size()==24);
     }
-    std::puts("PASS 23 timed actions and follow-up choices");
+    std::puts("PASS 24 timed actions and follow-up choices");
     std::puts("PASS 12 roadside stories, 72 paths, short previews, conditions, contact, ledger and delays");
 }
 int main(){
     storiesTest();
+    CHECK(civilWarSide(false,false,1)==0&&civilWarSide(true,false,2)==1&&civilWarSide(false,true,1)==2);
+    CHECK(civilWarSide(true,true,2)==2&&civilWarSide(true,true,0)==0);
+    for(int owner:{1,2})for(int side:{0,1,2}){
+        auto s=scene(Tale::checkpoint);s.cfg.stories.side=side;
+        auto& site=s.route.steps[1].site;site.owner=owner;site.road=true;
+        JourneyRules rules;rules.war=true;rules.side=side;rules.allow[numberOf(Tale::checkpoint)]=true;
+        CHECK(Tales{}.eligible(Tale::checkpoint,rules,site,false,60,90)==!enemies(side,owner));
+        choose(s,Action::accept);
+        if(enemies(side,owner)){
+            CHECK(s.state==Phase::ready);
+            auto a=finish(s);
+            CHECK(a.count==2&&a.threat==(owner==1?Threat::imperial:Threat::stormcloak)&&a.target.minutes==60);
+        }else{
+            CHECK(s.tales.delay==(side?0:20));
+            if(side)choose(s,Action::accept);
+            CHECK(s.state==Phase::running);
+        }
+    }
+    {
+        Config c;c.chance=0;int troll=typeIndex(Threat::troll);c.rates[troll]=100;
+        auto s=begin(c);s.advance(30);CHECK(finish(s).endpoint);
+        c.allowed[troll]=true;s=begin(c);s.advance(30);CHECK(s.state==Phase::choice&&s.threat==Threat::troll);
+        c.chance=100;
+        s=begin(c);s.advance(30);CHECK(s.state==Phase::choice&&s.threat==Threat::troll);
+        c.rates[0]=100;
+        std::set<Threat> tied;
+        for(unsigned seed=0;seed<64;++seed){
+            auto both=begin(c,seed);both.advance(30);
+            CHECK(both.state==Phase::choice);tied.insert(both.threat);
+        }
+        CHECK(tied.size()==2&&tied.contains(Threat::bandit)&&tied.contains(Threat::troll));
+        c.rates[troll]=c.rates[0]=0;
+        s=begin(c);s.advance(30);CHECK(finish(s).endpoint);
+        c.rates[0]=-1;s=begin(c);s.advance(30);CHECK(s.state==Phase::choice&&s.threat==Threat::bandit);
+        c.bandits=false;int cart=numberOf(Tale::cart);c.stories.start=9;c.stories.allow[cart]=true;
+        c.stories.rates[cart]=100;CHECK(c.stories.hasStories());
+        s=begin(c);s.route.steps[1].site.road=true;s.advance(30);CHECK(s.state==Phase::scene&&s.tales.active==Tale::cart);
+        c.stories.suppressed=true;CHECK(!c.stories.hasStories());
+        s=begin(c);s.route.steps[1].site.road=true;s.advance(30);CHECK(finish(s).endpoint);
+        c.stories.suppressed=false;c.stories.chance=100;c.stories.rates[cart]=0;CHECK(!c.stories.hasStories());
+        s=begin(c);s.route.steps[1].site.road=true;s.advance(30);CHECK(finish(s).endpoint);
+    }
+    std::puts("PASS checkpoint sides, patrols, repairs, individual odds and shared defaults");
     CHECK(workSeconds(5)<workSeconds(10)&&workSeconds(10)<workSeconds(30)&&workSeconds(30)<workSeconds(60));
     CHECK(workSeconds(60)<workSeconds(180)&&workSeconds(4000)<8.4);
     std::set<int> crossings;
@@ -186,6 +234,7 @@ int main(){
         int minutes=s.work.minutes;
         CHECK(s.work.eta==150+minutes);
         for(int i=0;i<1100&&s.state==Phase::activity;i++)s.advance(1./120);
+        CHECK(s.work.ending);s.act(Action::accept);
         CHECK(s.state==Phase::running&&s.tales.delay==minutes);
         s.advance(30);CHECK(finish(s).target.minutes==150+minutes);
     }
@@ -193,8 +242,9 @@ int main(){
     for(int fps:{30,60,144}){
         auto s=scene(Tale::cart);s.act(Action::accept);
         int frames=0;
-        while(s.state==Phase::activity&&frames<fps*10){s.advance(1./fps);frames++;}
-        CHECK(std::abs(double(frames)/fps-workSeconds(30)-2.2)<.08&&s.tales.ledger.delta[gold]==45);
+        while(s.state==Phase::activity&&!s.work.ending&&frames<fps*10){s.advance(1./fps);frames++;}
+        CHECK(std::abs(double(frames)/fps-workSeconds(30))<.08&&s.tales.ledger.delta[gold]==52);
+        CHECK(s.work.ending&&s.work.reward==52);s.act(Action::accept);CHECK(s.state==Phase::running);
     }
     std::puts("PASS timed choices, held endings, flood branches, ETA, no repeated charges at 30/60/144 fps");
     {
@@ -225,6 +275,8 @@ int main(){
             }
         }
         CHECK(!ui::layout(style,Phase::running,false,{}).slots[ui::secondary].used());
+        CHECK(!ui::layout(style,Phase::activity,false,{}).slots[ui::confirm].used());
+        CHECK(ui::layout(style,Phase::activity,false,{},true).slots[ui::confirm].used());
         style.hints=false;
         for(auto slot:ui::layout(style,Phase::preview,true,{}).slots)CHECK(!slot.used());
         auto sparse=ui::layout(style,Phase::scene,true,{"title","body",{"yes"},{},{"no"}});

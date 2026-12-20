@@ -84,12 +84,19 @@ inline std::optional<Plan> plan(Point here,int dest) {
     }
     return p;
 }
-enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll };
+enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll,imperial,stormcloak };
 constexpr std::array<const char*,7> names{"bandit","vampire","cultist","wolf","bear","sabre","troll"};
-constexpr int minGroup[]={3,2,2,3,1,1,1},maxGroup[]={5,3,3,5,1,2,1};
-static_assert(std::size(minGroup)==names.size()&&std::size(maxGroup)==names.size());
+// The last two groups can only appear when declaring a hostile allegiance.
+constexpr int minGroup[]={3,2,2,3,1,1,1,2,2},maxGroup[]={5,3,3,5,1,2,1,2,2};
+static_assert(std::size(minGroup)==names.size()+2&&std::size(maxGroup)==std::size(minGroup));
 constexpr unsigned trollBase(unsigned level){return level>=22?0x23abb:0x23aba;}
 constexpr int typeIndex(Threat t){return static_cast<int>(t);}
+constexpr const char* threatName(Threat t){
+    if(t==Threat::imperial)return "imperials";
+    if(t==Threat::stormcloak)return "stormcloaks";
+    return names[typeIndex(t)];
+}
+constexpr bool soldiers(Threat t){return t==Threat::imperial||t==Threat::stormcloak;}
 inline int evasion(float sneak){
     return std::isfinite(sneak)?int(std::lround(std::clamp(sneak,0.f,95.f))):0;
 }
@@ -119,6 +126,7 @@ struct Config {
     JourneyRules stories;
     int maxEncounters=3,gapMinutes=15;
     int cultistChance=100;
+    std::array<int,names.size()> rates=inheritedRates<names.size()>();
     void filterStory(const RoadStory& story){
         allowed[typeIndex(Threat::cultist)]&=story.cultists();
         allowed[typeIndex(Threat::vampire)]&=story.vampires();
@@ -191,15 +199,27 @@ struct Session {
     std::mt19937 rng;
     Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){tales.ledger.memory=cfg.stories.memory;}
     int roll(int n){return std::uniform_int_distribution<int>(1,n)(rng);}
+    // An explicit chance rolls once per eligible site. If several pass,
+    // pick one uniformly. Only the remaining types share the default chance.
+    template<size_t N,class Eligible>
+    int pickEncounter(const std::array<int,N>& rates,int first,int shared,Eligible eligible){
+        std::array<int,N> hits{},pool{};int passed=0,available=0;
+        for(int i=first;i<int(N);++i){
+            int rate=rates[i];
+            if(rate==0||(rate<0&&!shared)||!eligible(i))continue;
+            if(rate<0)pool[available++]=i;
+            else if(roll(100)<=rate)hits[passed++]=i;
+        }
+        if(passed)return hits[passed==1?0:roll(passed)-1];
+        if(available&&roll(100)<=shared)return pool[available==1?0:roll(available)-1];
+        return -1;
+    }
     #include "choices.hpp"
     bool chooseThreat(){
-        int options[names.size()]{},count=0;
-        for(int i=0;i<int(names.size());i++)if(cfg.allowed[i]){
-            if(i==typeIndex(Threat::cultist)&&cfg.cultistChance<100&&roll(100)>cfg.cultistChance)continue;
-            options[count++]=i;
-        }
-        if(!count&&cfg.force!=1)return false;
-        int index=cfg.force==1?0:options[count==1?0:roll(count)-1];
+        int index=cfg.force==1?0:pickEncounter(cfg.rates,0,cfg.force?100:cfg.chance,[&](int i){
+            return cfg.allowed[i]&&(i!=typeIndex(Threat::cultist)||cfg.cultistChance>=100||roll(100)<=cfg.cultistChance);
+        });
+        if(index<0)return false;
         if(!cfg.force&&index==0&&route.steps[last].minutes<=tales.companyUntil&&roll(100)<=75)return false;
         threat=Threat(index);
         group=minGroup[index]+roll(1+maxGroup[index]-minGroup[index])-1;
@@ -241,7 +261,7 @@ struct Session {
             if(offer())return;
             if(tales.warning&&route.encounter(s.node)&&!cfg.force){tales.warning=false;continue;}
             if((cfg.bandits||cfg.force==1)&&route.encounter(s.node)&&s.minutes>=5&&route.total()-s.minutes>=5&&
-               (cfg.force?cfg.force==1||cfg.force==s.node:roll(100)<=cfg.chance)){
+               (!cfg.force||cfg.force==1||cfg.force==s.node)){
                 if(!chooseThreat())continue;
                 prompt(s.minutes,false);return;
             }
@@ -263,6 +283,13 @@ struct Session {
             if(a==Action::back)state=Phase::cancelled;
             break;
         case Phase::scene:selectOption(a);break;
+        case Phase::activity:
+            if(work.ending&&a==Action::accept){
+                state=work.after;
+                if(state==Phase::scene&&tales.beat==Beat::receipt)resolve(Action::accept);
+                work={};
+            }
+            break;
         case Phase::choice:
             if(a==Action::accept)state=Phase::ready;
             else if(a==Action::back){

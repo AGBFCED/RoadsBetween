@@ -60,10 +60,12 @@ python tests/check_data.py $master
 - `tools/pack.py`는 Windows에서 DLL을 열어 export와 모의 SKSEPlugin_Query를 실행한다. SKSEPlugin_Load, 메인 메뉴 초기화, 게임 스레드 동작은 게임을 실행해 확인해야 한다. README의 검수가 남아 있다.
 - SE 1.5.97에서 [CommonLibSSE NG](https://github.com/CharmedBaryon/CommonLibSSE-NG), [Papyrus Extender의 확인 처리](https://github.com/powerof3/PapyrusExtenderSSE/blob/master/src/Game/HookedEventHandler.cpp), [Engine Fixes의 달력 호출 위치](https://github.com/aers/EngineFixesSkyrim64/blob/master/src/fixes/calendar_skipping.h)를 참조했다. Papyrus Extender와 Engine Fixes는 필수 설치물이 아니다. 게임 리소스와 지도 캡처는 패키지에 포함하지 않는다.
 
-## 0.10.0 행동 진행과 습격 검증
+## 0.11.0 검문과 수리, 행동 진행 및 습격 검증
 
-- RoadTests에서 30·60·144fps로 잰 진행 시간과 완료 문구 유지 시간, 입력 연타, 양쪽 여울 결과, 다리 경로와 동행 시간 중복 계산을 검사한다.
-- tools/pack.py가 시간 비용이 있는 선택지 23개의 시작과 중간 문구를 두 언어에서 찾는다. 누락되면 패키지 생성을 중단한다.
+- RoadTests에서 30·60·144fps로 잰 진행 시간과 완료 후 확인 대기, 입력 연타, 양쪽 여울 결과, 다리 경로와 동행 시간 중복 계산을 검사한다.
+- tools/pack.py가 시간 비용이 있는 선택지 24개의 시작과 중간 문구를 두 언어에서 찾는다. 누락되면 패키지 생성을 중단한다.
+- 양 진영의 적대·아군·무소속 판정, 철 주괴 가격 변동, 주괴 없는 수리와 개별 확률의 0·100% 및 공통 확률 복귀를 검사한다.
+- 게임에서 여행 취소, 중간 하차, 정상 도착 뒤 지도를 다시 열어 표식과 조작 안내가 복원되는지 확인한다. 개별 확률을 저장하고 게임을 재시작한 뒤 값이 유지되는지 확인한다.
 - 실제 게임에서는 [기획서](ENCOUNTERS.md)의 테스트 순서대로 모의 여행을 확인한다. 별도 저장본으로 전환해 NPC와 보상을 점검한다. 트롤은 레벨 21과 22에서 각각 일반 트롤과 설원 트롤이 나오는지 확인한다.
 
 ## 버튼과 커서 검증

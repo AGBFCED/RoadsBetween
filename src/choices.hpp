@@ -32,12 +32,12 @@ bool offer(){
         if((kind==Tale::stranger||kind==Tale::tracks||kind==Tale::snow)&&!zone)return false;
         rules.sample=0;
     }else{
-        if(!rules.chance)return false;
-        std::array<Tale,12> candidates{};int count=0;
-        for(int i=1;i<=12;i++)if(tales.eligible(Tale(i),rules,step.site,zone,step.minutes,route.total()-step.minutes))
-            candidates[count++]=Tale(i);
-        if(!count||roll(100)>rules.chance)return false;
-        kind=candidates[roll(count)-1];
+        if(!rules.hasStories())return false;
+        int picked=pickEncounter(rules.rates,1,rules.chance,[&](int i){
+            return tales.eligible(Tale(i),rules,step.site,zone,step.minutes,route.total()-step.minutes);
+        });
+        if(picked<0)return false;
+        kind=Tale(picked);
     }
     if(kind==Tale::pilgrim){
         tales.revealAt=0;
@@ -56,7 +56,7 @@ bool offer(){
     tales.beat=Beat::opening;tales.secret=roll(100)<=40;
     if(!demo&&(kind==Tale::stranger||kind==Tale::tracks)){
         auto enemy=kind==Tale::stranger?Threat::bandit:Threat::wolf;
-        if(!cfg.bandits||!cfg.allowed[typeIndex(enemy)])tales.secret=false;
+        if(!cfg.bandits||!cfg.allowed[typeIndex(enemy)]||cfg.rates[typeIndex(enemy)]==0)tales.secret=false;
     }
     if(kind==Tale::ash){
         for(size_t i=last+1;i+1<route.steps.size();i++){
@@ -87,9 +87,14 @@ Card card()const{
         bool friendSide=site.owner&&r.side==site.owner;
         auto words=t.ledger.memory<0?"wanted":t.ledger.memory>0?"vouched":site.bounty?"bounty":
             friendSide?"friendly":r.side?"opposing":"traveller";
-        return {site.owner==2?"sonsGate":"empireGate",words,{"declare"},{"persuade"},{"detourRoad",30},speechOdds()};
+        Option identify{"declare"};
+        if(!r.side)identify={"declareNeutral",20};
+        else if(enemies(r.side,site.owner))identify={"declareEnemy"};
+        return {site.owner==2?"sonsGate":"empireGate",words,identify,{"persuade"},{"detourRoad",30},speechOdds()};
     }
-    case Tale::cart:return {title,"cartBody",{"fix",30,true,45},pay("spare",5,iron),pass};
+    case Tale::cart:
+        if(stock(iron)>0)return {title,"cartBody",{"fix",30,true,45+r.ironValue},{},pass};
+        return {title,"cartWood",{"fixWood",60,true,45},{},pass};
     case Tale::caravan:return {title,"caravanBody",{"trade"},{"accompany",companyMinutes()},pass};
     case Tale::tracks:return {title,"tracksBody",{"track",10},site.camp?Option{"sellInfo",5,true,15}:Option{},pass};
     case Tale::flood:return {title,"floodBody",{"waitWater",60},bypass?Option{"bridge",int(std::ceil(bypass->total()-route.total()))}:Option{},{"wade",15}};
@@ -116,6 +121,7 @@ void selectOption(Action a){
     // Freeze the risky crossing roll and the quoted time before playback.
     work={};
     work.choice=a;work.label=pick.label;work.title=c.title;
+    work.reward=std::max(0,pick.amount);
     work.soaked=tales.active==Tale::flood&&a==Action::back&&roll(100)<=40;
     work.minutes=pick.minutes+(work.soaked?25:0);
     work.duration=workSeconds(work.minutes);
@@ -124,15 +130,7 @@ void selectOption(Action a){
     state=Phase::activity;
 }
 void advanceWork(double seconds){
-    if(work.ending){
-        work.hold+=seconds;
-        if(work.hold>=2.2){
-            state=work.after;
-            if(state==Phase::scene&&tales.beat==Beat::receipt)resolve(Action::accept);
-            work={};
-        }
-        return;
-    }
+    if(work.ending)return;
     work.played=std::min(work.duration,work.played+seconds);
     if(work.played<work.duration)return;
     // Apply this choice exactly once. Even a landing must show the closing line.
@@ -201,16 +199,24 @@ void resolve(Action a){
         else result(k==1?"torchLit":"stormOver");
         break;
     case Tale::checkpoint:{
-        bool ok=k==1?roll(100)<=speechOdds():site.bounty==0&&bag.memory>=0&&
-            (bag.memory>0||cfg.stories.side==0||site.owner==cfg.stories.side);
-        if(k!=2){bag.changed=true;bag.memory=0;}
-        if(k==2)result("escaped");
-        else if(ok)result("cleared");
-
-        else t.beat=Beat::interview;
+        if(k==2){result("escaped");break;}
+        bool wanted=site.bounty>0||bag.memory<0;
+        bool passSpeech=k==1&&roll(100)<=speechOdds();
+        bag.changed=true;bag.memory=0;
+        if(k==1){
+            if(passSpeech)result("cleared");
+            else t.beat=Beat::interview;
+        }else if(enemies(cfg.stories.side,site.owner)){
+            attack(site.owner==1?Threat::imperial:Threat::stormcloak,2);
+        }else if(!cfg.stories.side)result("neutralCleared");
+        else if(wanted)t.beat=Beat::interview;
+        else result("cleared");
         break;
     }
-    case Tale::cart:if(k==1)bag.delta[gold]+=75;result(k?"paidIron":"paidFix");break;
+    case Tale::cart:
+        if(stock(iron)>0){--bag.delta[iron];result("paidFix");}
+        else result("paidWood");
+        break;
     case Tale::caravan:
         if(!k)land(Meeting::merchant,site.merchant);
         else{

@@ -124,23 +124,35 @@ void tagRoad(Plan& road,const JourneyRules& r,size_t first=1){
         });
     }
 }
+int playerSide(Player* player){
+    auto imperials=RE::TESForm::LookupByID<RE::TESFaction>(0x2bf9a);
+    auto sons=RE::TESForm::LookupByID<RE::TESFaction>(0x2bf9b);
+    auto allegiance=RE::TESForm::LookupByID<RE::TESGlobal>(0x23a43);
+    int tie=allegiance&&(allegiance->value==1||allegiance->value==2)?int(allegiance->value):0;
+    return civilWarSide(imperials&&player->IsInFaction(imperials),sons&&player->IsInFaction(sons),tie);
+}
 void prepareStories(Player* player,Plan& road,Config& cfg){
     auto& r=cfg.stories;
     r.sample=simulate?sampleTale:0;
-    if(!storiesEnabled||cfg.maxEncounters==0){r.chance=0;r.sample=0;return;}
+    if(!storiesEnabled||cfg.maxEncounters==0){r.suppressed=true;r.sample=0;return;}
+    if(!r.sample&&!r.hasStories())return;
+    r.side=playerSide(player);
+    if(auto ingot=objectFor(iron)){
+        int value=ingot->GetGoldValue();
+        if(value>=0&&value<=1000000)r.ironValue=value;
+    }
+    spdlog::info("road context player side {} | iron value {}",r.side,r.ironValue);
     r.speech=int(std::clamp(player->GetActorValue(RE::ActorValue::kSpeech),0.f,100.f));
     r.alchemy=int(std::clamp(player->GetActorValue(RE::ActorValue::kAlchemy),0.f,100.f));
     if(r.sample){
         cfg.force=0;cfg.bandits=cfg.vanilla=false;
-        r.chance=0;
+        r.suppressed=true;
         prepareSample(road,r);
+        if(r.sample==numberOf(Tale::cart))r.stock[iron]=supplies(player)[iron];
         return;
     }
-    if(!r.chance||std::none_of(r.allow.begin(),r.allow.end(),[](bool b){return b;})){r.chance=0;return;}
     r.start=startHour;r.memory=prisonerMemory;
     r.stock=supplies(player);
-    auto side=RE::TESForm::LookupByID<RE::TESGlobal>(0x23a43);
-    if(side&&(side->value==1||side->value==2))r.side=int(side->value);
     auto war=RE::TESForm::LookupByID<RE::TESQuest>(0x19e53);
     r.war=war&&war->IsRunning()&&!war->IsCompleted();
     if(auto sky=RE::Sky::GetSingleton();sky&&sky->currentWeather){

@@ -70,11 +70,13 @@ bool isTravelling(){return trip.has_value()||pending.has_value();}
 
 void discard(){
     clearHud();
+    mapui::suppress(nullptr);
     cursorHidden(false);
     ++serial;trip.reset();pending.reset();input=Action::none;
     prisonerMemory=0;mounted={};backInGame={};cachedDay=-1;horseNoticeUntil={};
 }
 void endMap(Map*){
+    mapui::suppress(nullptr);
     cursorHidden(false);
     clearHud();
     trip.reset();input=Action::none;
@@ -136,6 +138,7 @@ void confirm(Confirm* cb,Msg reply){
                 }
             }else if(beginRoute(marker.get())){
                 project(m,marker.get());
+                mapui::suppress(m);
                 reply=Msg::kUnk0;
             }else if(enabled&&blockFallback){
                 reply=Msg::kUnk0;
@@ -157,6 +160,7 @@ void animate(Map* m,float dt,std::uint32_t t){
     auto delta=std::chrono::duration<double>(now-frame).count();frame=now;
     auto ui=RE::UI::GetSingleton();
     bool paused=ui->IsMenuOpen("MessageBoxMenu")||ui->IsMenuOpen("Console")||smf::blocking();
+    mapui::suppress(paused?nullptr:m);
     cursorHidden(!paused);
     if(paused)return;
     auto a=std::exchange(input,Action::none);
@@ -170,21 +174,22 @@ void animate(Map* m,float dt,std::uint32_t t){
         if(trip->cfg.force==2)forceVanilla=false;
     }
     auto beat=trip->tales.beat;
+    bool waiting=trip->work.ending!=nullptr;
     trip->act(a);
     if(before==Phase::running){
         double wait=std::min(delta,focusDelay);focusDelay-=wait;
         trip->advance(delta-wait);
     }
     // Menu pauses must not consume the narration or carry a long frame into travel.
-    if(before==Phase::activity)trip->advance(std::min(delta,.1));
-    if(before!=trip->state||(before==Phase::scene&&beat!=trip->tales.beat)){
+    if(before==Phase::activity&&!waiting)trip->advance(std::min(delta,.1));
+    if(before!=trip->state||waiting!=(trip->work.ending!=nullptr)||(before==Phase::scene&&beat!=trip->tales.beat)){
         if(trip->state==Phase::scene&&before==Phase::running){
             if(trip->tales.active==Tale::flood)bridgeRoute(*trip);
             spdlog::info("session {} roadside {} at {:.1f} min",serial,taleNames[numberOf(trip->tales.active)],trip->elapsed);
         }
         armed=now+std::chrono::milliseconds(220);
         if(trip->state==Phase::choice)spdlog::info("session {} encounter {}/{} {} evade {}%",serial,trip->encountersSeen,trip->cfg.maxEncounters,
-            trip->vanilla?"WETrigger":rb::names[typeIndex(trip->threat)],trip->cfg.avoid);
+            trip->vanilla?"WETrigger":threatName(trip->threat),trip->cfg.avoid);
         spdlog::info("session {} phase {} elapsed {:.2f} count {}",serial,int(trip->state),trip->elapsed,trip->group);
     }
     if(trip->state==Phase::cancelled){endMap(m);return;}
@@ -192,7 +197,7 @@ void animate(Map* m,float dt,std::uint32_t t){
     project(m,nullptr,delta);
     if(auto ticket=trip->take()){
         endMap(m);
-        spdlog::info("stop {} time {:.3f}, {} {}, WETrigger {:X}",ticket->target.node,ticket->target.minutes,rb::names[typeIndex(ticket->threat)],ticket->count,ticket->target.trigger);
+        spdlog::info("stop {} time {:.3f}, {} {}, WETrigger {:X}",ticket->target.node,ticket->target.minutes,threatName(ticket->threat),ticket->count,ticket->target.trigger);
         if(simulate){
             auto result=tr("done")+"  "+timeText(startHour*60+ticket->target.minutes)+"  "+
                (ticket->target.trigger?tr("vanilla"):(ticket->count?threatText(ticket->threat,ticket->count):tr("arrive")));
@@ -338,7 +343,7 @@ void load(Ser* s){
 }
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=12;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=13;
     return !skse->IsEditor() && skse->RuntimeVersion()==SKSE::RUNTIME_SSE_1_5_97 &&
         skse->SKSEVersion()==0x02000140;
 }
@@ -369,6 +374,10 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         storiesEnabled=number("RoadStories",0,1,1);
         settings.stories.chance=number("StoryChance",0,100,18);
         for(size_t i=1;i<taleNames.size();i++)settings.stories.allow[i]=number(taleNames[i],0,1,1);
+        for(size_t i=1;i<taleNames.size();i++)
+            settings.stories.rates[i]=number(rateKey(taleNames[i]).c_str(),-1,100,-1);
+        for(size_t i=0;i<rb::names.size();i++)
+            settings.rates[i]=number(rateKey(rb::names[i]).c_str(),-1,100,-1);
         settings.chance=number("Chance",0,100,10);
         followCamera=number("FollowCamera",0,1,1);
         for(size_t i=0;i<rb::names.size();i++)settings.allowed[i]=number(rb::names[i],0,1,1);
@@ -381,7 +390,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.10.0 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.11.0 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

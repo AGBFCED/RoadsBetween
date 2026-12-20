@@ -66,12 +66,12 @@ int main(int argc,char** argv){
         auto sample=graph.route({19345,-46708,-143},{-66471,103993,-8497});CHECK(sample);
         Config rules;rules.bandits=rules.vanilla=false;rules.stories.start=9;rules.stories.chance=100;
         rules.stories.allow[numberOf(Tale::cart)]=true;
-        Session demo(*sample,rules,7);demo.act(Action::accept);demo.advance(30);
+        rules.stories.stock[iron]=1;Session demo(*sample,rules,7);demo.act(Action::accept);demo.advance(30);
         CHECK(demo.state==Phase::scene&&demo.tales.active==Tale::cart);
         demo.act(Action::accept);CHECK(demo.state==Phase::activity);
         demo.advance(8);CHECK(demo.work.ending&&demo.work.fraction()==1);
-        demo.advance(3);demo.advance(30);
-        auto arrived=demo.take();CHECK(arrived&&arrived->endpoint&&arrived->ledger.delta[gold]==45);
+        demo.advance(3);CHECK(demo.state==Phase::activity);demo.act(Action::accept);demo.advance(30);
+        auto arrived=demo.take();CHECK(arrived&&arrived->endpoint&&arrived->ledger.delta[gold]==52&&arrived->ledger.delta[iron]==-1);
         std::cout<<"PASS road eligibility and single cart on installed profile\n";
         int checked=0;
         for(size_t i=1;i+1<sample->steps.size()&&checked<6;++i){

@@ -93,7 +93,8 @@ RE::TESNPC* opponent(Threat kind,int index,unsigned level){
     // The mixed vanilla frost list can also yield ice wraiths. Use only the troll NPCs.
     if(kind==Threat::troll)return RE::TESForm::LookupByID<RE::TESNPC>(trollBase(level));
     constexpr unsigned lists[]={0x39cfc,0x3dec8,0x1e770,0x39cfc,0x3dec8};
-    constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5};
+    constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5,0,0x1fc5b,0x1fc5c};
+    static_assert(std::size(species)==std::size(minGroup));
     auto id=kind==Threat::bandit?lists[index]:species[typeIndex(kind)];
     auto l=kind==Threat::cultist?
         RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESLevCharacter>(id,"Dragonborn.esm"):
@@ -107,6 +108,14 @@ RE::TESNPC* opponent(Threat kind,int index,unsigned level){
 bool spawnGroup(Player* p,const Arrival& a){
     int type=typeIndex(a.threat);
     if(a.endpoint||a.target.trigger||a.count<minGroup[type]||a.count>maxGroup[type])return false;
+    if(soldiers(a.threat)){
+        int owner=a.threat==Threat::imperial?1:2;
+        int hold=holdFor(a.target.pos);
+        if(!enemies(playerSide(p),owner)||hold<0||district(hold).owner!=owner){
+            spdlog::info("checkpoint combat cancelled after change in faction or ownership");
+            return true;
+        }
+    }
     if(a.threat==Threat::cultist||a.threat==Threat::vampire){
         const auto story=roadStory(p,gameDay());
         if(a.threat==Threat::cultist?!story.cultists():!story.vampires()){

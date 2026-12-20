@@ -23,6 +23,7 @@ struct HudFrame {
     int group;
     Card card;
     Activity work;
+    bool awaitingChoice=false;
     double passed,eta,stopExtra;
     int bounty;
     bool pad=false;
@@ -38,6 +39,38 @@ void clearHud(){
 }
 namespace mapui {
 using Value=RE::GFxValue;
+// Hide only the 2D map movie. The 3D terrain and the SKSE HUD render separately.
+// Keep advancing the movie so the projected marker coordinates remain current.
+void suppress(Map* map){
+    static RE::GPtr<RE::GFxMovieView> movie;
+    static double original=100;
+    static bool faded=false,hidden=false;
+    auto next=map?map->uiMovie.get():nullptr;
+    if(movie.get()!=next){
+        if(movie){
+            Value root;
+            if(faded&&movie->GetVariable(&root,"_root")&&root.IsDisplayObject()){
+                Value::DisplayInfo info;
+                info.SetAlpha(original);
+                root.SetDisplayInfo(info);
+            }
+            if(hidden)movie->SetVisible(true);
+        }
+        movie=nullptr;faded=hidden=false;
+        if(next)movie=map->uiMovie;
+    }
+    if(!movie)return;
+    Value root;
+    Value::DisplayInfo current;
+    if(!hidden&&movie->GetVariable(&root,"_root")&&root.IsDisplayObject()&&root.GetDisplayInfo(&current)){
+        if(current.GetAlpha()==0)return;
+        if(!faded)original=current.GetAlpha();
+        Value::DisplayInfo invisible;
+        invisible.SetAlpha(0);
+        if(root.SetDisplayInfo(invisible)){faded=true;return;}
+    }
+    if(movie->GetVisible()){movie->SetVisible(false);hidden=true;}
+}
 int targetIndex=-1,playerIndex=-1;
 std::string targetLabel;
 int lastSource=-1;
@@ -196,9 +229,12 @@ void project(Map* m,Ref* initial=nullptr,double dt=0){
     }
     next->state=trip->state;next->elapsed=trip->elapsed;next->last=trip->last;
     next->vanilla=trip->vanilla;next->threat=trip->threat;next->group=trip->group;
-    if(trip->state==Phase::activity)next->work=trip->work;
+    if(trip->state==Phase::activity){
+        next->work=trip->work;
+        next->awaitingChoice=trip->tales.beat!=Beat::receipt;
+    }
     next->pad=promptDevice.pad;
-    next->keys=prompts::layout(style,next->state,next->last!=0,next->card);
+    next->keys=prompts::layout(style,next->state,next->last!=0,next->card,next->work.ending!=nullptr);
     if(!showRoute){currentHud.store(next);return;}
     auto& projected=next->points;
     if(initial){
@@ -280,7 +316,7 @@ struct Board {
         static std::uint64_t dashSession=0;
         static double dashPeriod=0;
         if(dashSession!=s.journey->id){dashPeriod=0;dashSession=s.journey->id;}
-        if(projected.size()!=path.size())return;
+        if(path.empty()||projected.size()!=path.size())return;
         auto pixel=[&](Vec p){return Vec{x+w*p.x,y+h*p.y};};
         Vec now=projected.front();
         if(dashPeriod<=0){
@@ -324,7 +360,9 @@ struct Board {
                 last=p;
             }
         }
-        // Keep the existing player and destination icons. Only the traveller moves.
+        // Keep the endpoints readable when the stock map icons are hidden.
+        if(screen::visible(projected.front()))dot(pixel(projected.front()),3,muted);
+        if(screen::visible(projected.back()))dot(pixel(projected.back()),5,gold);
         if(screen::visible(now)){
             auto p=pixel(now);
             float r=std::max(6.f,style.radius*1.55f);
@@ -414,12 +452,22 @@ struct Board {
         if(s.journey->previewOnly)title="["+tr("sim")+"]  "+title;
         label(mid-65*k,top+10*k,style.title,width-178*k,title,gold);
         label(right-84*k,top+13*k,style.hint,138*k,tr("eta")+"  "+timeText(s.journey->hour*60+a.eta),muted);
-        label(mid,top+44*k,style.text,width-46*k,tr(a.line().c_str()),cream);
+        std::string line=tr(a.line().c_str());
+        if(a.ending&&a.reward>0)line+="   +"+std::to_string(a.reward)+" "+tr("coins");
+        label(mid,top+44*k,style.text,width-46*k,line,cream);
         float f=float(a.fraction()),ybar=top+81*k,lo=left+27*k,hi=right-27*k,pos=lo+(hi-lo)*f;
         bar({lo,ybar},{hi,ybar},0x9945433d,5);
         if(f>0)bar({lo,ybar},{pos,ybar},gold,4);
         if(!icon(progressSkin,{pos,ybar},7))dot({pos,ybar},3.5f,gold);
-        auto status=a.ending?tr("workDone"):tr("working")+"  "+std::to_string(std::min(99,int(f*100)))+"%";
+        if(a.ending){
+            auto status=tr("workDone")+"     +"+std::to_string(a.minutes)+tr("min");
+            label(left+width*.26f,top+99*k,style.hint,width*.4f,status,gold);
+            const char* hint=a.after==Phase::ready?"goToScene":a.after==Phase::running?"resumeRoad":
+                s.awaitingChoice?"nextChoice":"resumeRoad";
+            label(left+width*.765f,top+99*k,style.hint,width*.32f,tr(hint),cream);
+            return;
+        }
+        auto status=tr("working")+"  "+std::to_string(std::min(99,int(f*100)))+"%";
         label(mid,top+97*k,style.hint,width-42*k,status+"     +"+std::to_string(a.minutes)+tr("min"),gold);
     }
     void panel(const HudFrame& s){

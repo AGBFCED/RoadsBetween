@@ -192,7 +192,7 @@ bool beginRoute(Ref* marker){
     }
     if(startDay<history.until)opts.bandits=opts.vanilla=false;
     prepareStories(p,*route,opts);
-    if(startDay<history.until&&!opts.stories.sample)opts.stories.chance=0;
+    if(startDay<history.until&&!opts.stories.sample)opts.stories.suppressed=true;
     diagnostic=std::format("{} > {}  |  {} {}  |  {} {}",sourceName,destination,tr("vanilla"),count,tr("encounters"),spots);
     if(startDay<history.until&&!opts.force)diagnostic+="   "+tr("waitEvent");
     if(opts.maxEncounters>0&&((forceNext&&encounters&&!spots)||(forceVanilla&&vanillaEvents&&!count)))diagnostic+="   "+tr("noEvent");

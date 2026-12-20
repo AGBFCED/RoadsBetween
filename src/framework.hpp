@@ -16,6 +16,7 @@ void (*width)(float);
 bool (*button)(const char*,Vec);
 void (*text)(const char*,const char*);
 void (*separator)();
+void (*sameLine)(float,float);
 void (*wrap)(float);
 void (*unwrap)();
 Viewport* (*viewport)();
@@ -39,6 +40,7 @@ bool bind(){
         if(!fn)spdlog::error("Missing SKSE Menu Framework export: {}",symbol);
         return fn!=nullptr;
     };
+    get(sameLine,"igSameLine");
     get(mouseCursor,"igSetMouseCursor");
     get(loadTexture,"LoadTexture");
     get(disposeTexture,"DisposeTexture");
@@ -71,9 +73,10 @@ std::string horseTime(int minutes){
 }
 bool followCamera=true;
 std::string threatText(Threat t,int size){
-    return tr(rb::names[typeIndex(t)])+"  "+std::to_string(size)+tr(typeIndex(t)>=3?"animals":"people");
+    return tr(threatName(t))+"  "+std::to_string(size)+tr(typeIndex(t)>=3&&!soldiers(t)?"animals":"people");
 }
 Config settings;
+std::string rateKey(const char* key){return std::string("Rate_")+key;}
 bool storiesEnabled=true;
 int sampleTale=0;
 bool enabled=true,simulate=false,encounters=true,forceNext=false;
@@ -103,6 +106,8 @@ void saveSettings(){
         for(size_t i=0;i<rb::names.size();i++)out<<rb::names[i]<<"="<<settings.allowed[i]<<"\n";
         out<<"RoadStories="<<storiesEnabled<<"\nStoryChance="<<settings.stories.chance<<"\n";
         for(size_t i=1;i<taleNames.size();i++)out<<taleNames[i]<<"="<<settings.stories.allow[i]<<"\n";
+        for(size_t i=0;i<rb::names.size();i++)out<<rateKey(rb::names[i])<<"="<<settings.rates[i]<<"\n";
+        for(size_t i=1;i<taleNames.size();i++)out<<rateKey(taleNames[i])<<"="<<settings.stories.rates[i]<<"\n";
         out.close();
         if(styleDirty){
             std::ifstream source(stylePath);
@@ -147,6 +152,23 @@ void generalTab(){
     label(tr("clock")+"  "+tr(clockReady?"ok":"unavailable"));
     if(!diagnostic.empty())label(tr("last")+"  "+diagnostic);
 }
+void rateRow(const char* key,bool& enabledType,int& rate,int shared){
+    using namespace smf;
+    auto id=rateKey(key);
+    checkbox((tr(key)+"##on_"+id).c_str(),&enabledType);
+    if(!enabledType)return;
+    bool custom=rate>=0;
+    Vec room{};available(&room);
+    float unit=fontSize();
+    if(sameLine&&room.x>unit*28)sameLine(15*unit,-1);
+    if(checkbox((tr("ownRate")+"##custom_"+id).c_str(),&custom))
+        rate=custom?std::clamp(shared,0,100):-1;
+    if(!custom)return;
+    if(sameLine&&room.x>unit*14)sameLine(0,-1);
+    width(8*unit);
+    slider(("##"+id).c_str(),&rate,0,100,"%d%%",0);
+    rate=std::clamp(rate,0,100);
+}
 void encounterTab(){
     using namespace smf;
     range("maxEncounters",settings.maxEncounters,0,10,"%d");
@@ -159,10 +181,11 @@ void encounterTab(){
         label(tr("gapHint"));
     }
     separator();
+    label(tr("rateHelp"));
     checkbox(tr("encounters").c_str(),&encounters);
     if(encounters){
         range("chance",settings.chance,0,100,"%d%%");
-        for(size_t i=0;i<rb::names.size();i++)checkbox(tr(rb::names[i]).c_str(),&settings.allowed[i]);
+        for(size_t i=0;i<rb::names.size();i++)rateRow(rb::names[i],settings.allowed[i],settings.rates[i],settings.chance);
         label(tr("storyHint"));
         if(checkbox(tr("forceNext").c_str(),&forceNext)&&forceNext)forceVanilla=false;
     }
@@ -181,7 +204,7 @@ void encounterTab(){
             sampleTale=std::clamp(sampleTale,0,12);
             label(tr("demoHint")+"  "+tr(taleNames[sampleTale]));
         }
-        for(size_t i=1;i<taleNames.size();i++)checkbox(tr(taleNames[i]).c_str(),&settings.stories.allow[i]);
+        for(size_t i=1;i<taleNames.size();i++)rateRow(taleNames[i],settings.stories.allow[i],settings.stories.rates[i],settings.stories.chance);
         label(tr("storyControls"));
     }
     label(tr("evade"));
@@ -234,7 +257,7 @@ void __stdcall settingsPage(){
     std::unique_lock lock(guard,std::try_to_lock);
     if(!lock)return;
     using namespace smf;
-    label(tr("road")+"   /   0.10.0");
+    label(tr("road")+"   /   0.11.0");
     if(isTravelling()){label(tr("busy"));return;}
     render();
     separator();

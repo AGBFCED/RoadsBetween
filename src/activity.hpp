@@ -6,8 +6,8 @@ struct Activity {
     Action choice=Action::none;
     const char* title=nullptr;
     const char* label=nullptr;
-    int minutes=0;
-    double duration=0,played=0,hold=0,eta=0;
+    int minutes=0,reward=0;
+    double duration=0,played=0,eta=0;
     bool soaked=false;
     const char* ending=nullptr;
     Phase after=Phase::running;
