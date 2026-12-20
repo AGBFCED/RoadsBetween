@@ -17,7 +17,7 @@ def smoke():
     for skse,runtime,editor,expected in [(0x2000140,0x1050610,0,True),(0x2000140,0x1060000,0,False),
             (0x2000130,0x1050610,0,False),(0x2000140,0x1050610,1,False)]:
         assert q(c.byref(Query(skse,runtime,0,editor)),c.byref(info))==expected
-        assert info.name==b'RoadsBetween' and info.release==13
+        assert info.name==b'RoadsBetween' and info.release==14
     print('PASS Windows x64 DLL load + SKSE query, including negative tests')
 def check_translations():
     keys=[]
@@ -48,7 +48,7 @@ if __name__=='__main__':
     skins=[Path("Interface/RoadsBetween/Textures",part+".png") for part in ("Panel","Encounter","Traveller","Progress","Stop")]
     skins.extend(Path("Interface/RoadsBetween/Textures/Buttons",part+".png") for part in ("KeyE","KeyR","KeyEsc","PadA","PadX","PadB"))
     assert all(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in skins)
-    archive=Path('dist/RoadsBetween-0.11.0-MO2.zip')
+    archive=Path('dist/RoadsBetween-0.11.1-MO2.zip')
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
         z.write(dll,root+dll.name)
         for p in skins:z.write(p,p.as_posix())
@@ -64,7 +64,7 @@ if __name__=='__main__':
         assert not any(n.lower().endswith((".pex",".psc",".esp",".esl",".esm")) for n in z.namelist())
         assert z.read(root+dll.name)==dll.read_bytes()
     print('PASS MO2',archive)
-    source=Path('dist/RoadsBetween-0.11.0-source.zip')
+    source=Path('dist/RoadsBetween-0.11.1-source.zip')
     files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','CHANGELOG.md','.gitignore','CMakeLists.txt','build.cmd']]
     files.extend(skins+[Path("tools/skin.ps1"),Path("tools/buttons.ps1")])
     for directory in ['src','tests','tools','data']:

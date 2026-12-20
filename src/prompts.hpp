@@ -15,7 +15,7 @@ struct Device {
     void stick(float x,float y){if(x*x+y*y>.16f)pad=true;}
 };
 struct Slot {
-    float x=0,y=0;
+    float y=0;
     bool enabled=true;
     bool used()const{return y>0;}
 };
@@ -28,19 +28,47 @@ inline Layout layout(const TravelStyle& style,Phase state,bool canStop,const Car
     Layout p{w,float(48+(style.times?25:0)+(style.hints?38:0))};
     if(state==Phase::activity){
         p.h=132;
-        if(complete)p.slots[confirm]={w*.54f,107};
+        if(complete)p.slots[confirm]={107};
     }
     else if(state==Phase::scene){
         p.h=88;
         Option choices[]={card.first,card.second,card.third};
         for(int i=0;i<count;i++)if(choices[i].label){
-            p.slots[i]={w*.104f,p.h-4,choices[i].available};p.h+=32;
+            p.slots[i]={p.h-4,choices[i].available};p.h+=32;
         }
     }else if(style.hints&&(state==Phase::preview||state==Phase::running||state==Phase::choice||state==Phase::stopPrompt)){
-        if(state!=Phase::running||canStop)p.slots[state==Phase::running?secondary:confirm]={w*.133f,p.h-22};
-        p.slots[cancel]={w*.56f,p.h-22};
+        if(state!=Phase::running||canStop)p.slots[state==Phase::running?secondary:confirm]={p.h-22};
+        p.slots[cancel]={p.h-22};
     }
     return p;
+}
+// Widths are in panel units. Measure text on the render thread with the active
+// font. Treat an icon and its caption as a single item, including wide Esc.
+constexpr float keyWidth(bool pad,int key){
+    return key==count?0.f:(!pad&&key==cancel?40.f:24.f);
+}
+struct Column {
+    float key=0,text=0;
+    float prefix()const{return key>0?key+8.f:0.f;}
+    float width()const{return prefix()+text;}
+};
+struct Row {
+    float left,right;
+    Column first,second;
+};
+inline Row centered(float panel,Column a,Column b){
+    float space=panel-44.f;
+    float gap=b.width()>0?std::clamp(panel*.12f,32.f,96.f):0.f;
+    float room=space-a.prefix()-b.prefix();
+    float text=a.text+b.text;
+    // Narrow the central gap before shrinking long translated labels.
+    gap=std::min(gap,std::max(20.f,room-text));
+    if(text>room-gap){
+        float ratio=(room-gap)/text;
+        a.text*=ratio;b.text*=ratio;
+    }
+    float start=(panel-a.width()-gap-b.width())*.5f;
+    return {start,start+a.width()+gap,a,b};
 }
 struct Box {float left,top,scale;};
 inline Box panelBox(const TravelStyle& s,Layout p,float w,float h){

@@ -60,7 +60,7 @@ python tests/check_data.py $master
 - `tools/pack.py`는 Windows에서 DLL을 열어 export와 모의 SKSEPlugin_Query를 실행한다. SKSEPlugin_Load, 메인 메뉴 초기화, 게임 스레드 동작은 게임을 실행해 확인해야 한다. README의 검수가 남아 있다.
 - SE 1.5.97에서 [CommonLibSSE NG](https://github.com/CharmedBaryon/CommonLibSSE-NG), [Papyrus Extender의 확인 처리](https://github.com/powerof3/PapyrusExtenderSSE/blob/master/src/Game/HookedEventHandler.cpp), [Engine Fixes의 달력 호출 위치](https://github.com/aers/EngineFixesSkyrim64/blob/master/src/fixes/calendar_skipping.h)를 참조했다. Papyrus Extender와 Engine Fixes는 필수 설치물이 아니다. 게임 리소스와 지도 캡처는 패키지에 포함하지 않는다.
 
-## 0.11.0 검문과 수리, 행동 진행 및 습격 검증
+## 0.11.1 검문과 수리, 행동 진행 및 습격 검증
 
 - RoadTests에서 30·60·144fps로 잰 진행 시간과 완료 후 확인 대기, 입력 연타, 양쪽 여울 결과, 다리 경로와 동행 시간 중복 계산을 검사한다.
 - tools/pack.py가 시간 비용이 있는 선택지 24개의 시작과 중간 문구를 두 언어에서 찾는다. 누락되면 패키지 생성을 중단한다.
@@ -70,7 +70,7 @@ python tests/check_data.py $master
 
 ## 버튼과 커서 검증
 
-tools/buttons.ps1로 대체 버튼 6종을 build/buttons에 생성한다. 배포 파일은 Interface/RoadsBetween/Textures/Buttons에 있다. RoadTests는 장치 전환, 미세 입력, 버튼이 없는 행과 화면 크기별 배치를 확인한다.
+tools/buttons.ps1로 대체 버튼 6종을 build/buttons에 생성한다. 배포 파일은 Interface/RoadsBetween/Textures/Buttons에 있다. RoadTests는 864개 조합에서 버튼과 문구를 합친 폭의 좌우 여백, 항목 간격, 긴 문구 처리와 단일 선택지의 중심을 확인한다. 패널 폭은 420·700·1060을 쓴다. 장치 전환, 미세 입력, 버튼이 없는 행과 화면 크기별 배치를 확인한다.
 
 1. 도보 여행 미리보기, 진행, 정차, 사건 선택에서 커서가 사라지는지 확인한다. 마우스로 선택하고 취소한 뒤 일반 지도에서는 원래 커서가 돌아와야 한다. 콘솔이나 설정 창을 열었을 때도 확인한다.
 2. 키보드 입력 후 E·R·Esc, 패드 입력 후 A·X·B 중 해당 상황의 버튼만 보여야 한다. 화면 비율과 지도 스킨에 따라 위치와 크기를 확인한다.

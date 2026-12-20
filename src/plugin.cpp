@@ -343,7 +343,7 @@ void load(Ser* s){
 }
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=13;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=14;
     return !skse->IsEditor() && skse->RuntimeVersion()==SKSE::RUNTIME_SSE_1_5_97 &&
         skse->SKSEVersion()==0x02000140;
 }
@@ -390,7 +390,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.11.0 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.11.1 | SE 1.5.97 | enabled={} simulation={} attacks={} vanilla={}",enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

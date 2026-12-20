@@ -271,9 +271,25 @@ int main(){
                 CHECK(p.slots[ui::confirm].used()==(state!=Phase::running));
                 CHECK(p.slots[ui::secondary].used()==(state==Phase::running||state==Phase::scene));
                 if(state==Phase::scene)CHECK(!p.slots[ui::secondary].enabled);
-                for(auto slot:p.slots)if(slot.used())CHECK(slot.x>21&&slot.x+21<p.w&&slot.y>=12&&slot.y+12<p.h);
+                for(auto slot:p.slots)if(slot.used())CHECK(slot.y>=12&&slot.y+12<p.h);
             }
         }
+        CHECK(ui::keyWidth(false,ui::cancel)==40&&ui::keyWidth(true,ui::cancel)==24);
+        for(float panel:{420.f,700.f,1060.f})for(bool pad:{false,true})
+        for(int first:{int(ui::confirm),int(ui::secondary),int(ui::count)})
+        for(int second:{int(ui::cancel),int(ui::confirm),int(ui::count)})
+        for(float a:{30.f,110.f,350.f,610.f})for(float b:{0.f,30.f,180.f,390.f}){
+            ui::Column one{ui::keyWidth(pad,first),a},two{ui::keyWidth(pad,second),b};
+            auto row=ui::centered(panel,one,two);
+            float end=row.right+row.second.width();
+            CHECK(std::abs(row.left+end-panel)<.001f);
+            CHECK(row.left>=21.99f&&end<=panel-21.99f);
+            CHECK(row.first.key==one.key&&row.second.key==two.key);
+            CHECK(row.first.text>0&&row.first.text<=a&&row.second.text>=0&&row.second.text<=b);
+            if(two.width()>0)CHECK(row.right-row.left-row.first.width()>=19.99f);
+            if(one.width()+two.width()+64<=panel)CHECK(row.first.text==a&&row.second.text==b);
+        }
+        std::puts("PASS 864 centered rows, device key widths, single actions and long translations");
         CHECK(!ui::layout(style,Phase::running,false,{}).slots[ui::secondary].used());
         CHECK(!ui::layout(style,Phase::activity,false,{}).slots[ui::confirm].used());
         CHECK(ui::layout(style,Phase::activity,false,{},true).slots[ui::confirm].used());

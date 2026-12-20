@@ -393,20 +393,46 @@ struct Board {
         auto at=[&](float u,float v){return Vec{left+k*u,top+k*v};};
         if(!picture(skin,at(0,0),at(width,height),(style.bg&0xff000000)|style.panelTint))
             box(at(0,0),at(width,height));
-        for(int i=0;i<prompts::count;++i){
-            auto slot=s.keys.slots[i];
-            if(!slot.used())continue;
-            const auto& button=prompts::art[s.pad][i];
-            float radius=!s.pad&&i==prompts::cancel?20.f:12.f;
-            auto tex=textures[std::size(files)+3*int(s.pad)+i];
-            auto a=at(slot.x-radius,slot.y-12),b=at(slot.x+radius,slot.y+12);
-            auto color=slot.enabled?style.iconTint:(style.iconTint&0xffffff)|0x70000000;
-            if(tex)smf::drawImage(draw,tex,a,b,{0,0},{1,1},color);
-            else{
-                smf::rect(draw,a,b,slot.enabled?cream:muted,(s.pad?12:4)*k,0);
-                label(left+slot.x*k,top+(slot.y-8)*k,16,2*radius*k-3*k,button.cap,0xff181615);
-            }
+    }
+    float measure(const std::string& text,float size)const{
+        Vec dim{};
+        smf::measure(&dim,text.c_str(),nullptr,false,-1);
+        return dim.x*size/smf::fontSize();
+    }
+    void caption(float cx,float cy,float size,float measured,float room,const std::string& text,unsigned color){
+        if(measured<=0)return;
+        float font=size*k*std::min(1.f,room/measured);
+        float start=cx-.5f*k*std::min(measured,room);
+        smf::drawText(draw,nullptr,font,{start,cy-.5f*font},color,text.c_str(),nullptr,0,nullptr);
+    }
+    void keycap(const HudFrame& s,int key,float cx,float cy){
+        const auto& button=prompts::art[s.pad][key];
+        float r=prompts::keyWidth(s.pad,key)*.5f;
+        auto tex=textures[std::size(files)+3*int(s.pad)+key];
+        Vec a{cx-r*k,cy-12*k},b{cx+r*k,cy+12*k};
+        bool enabled=s.keys.slots[key].enabled;
+        auto color=enabled?style.iconTint:(style.iconTint&0xffffff)|0x70000000;
+        if(tex)smf::drawImage(draw,tex,a,b,{0,0},{1,1},color);
+        else{
+            smf::rect(draw,a,b,enabled?cream:muted,(s.pad?12:4)*k,0);
+            label(cx,cy-8*k,16,(2*r-3)*k,button.cap,0xff181615);
         }
+    }
+    void hints(const HudFrame& s,float left,float top,float rowY,
+               int key1,const std::string& first,unsigned tint,int key2,const std::string& second){
+        auto column=[&](int key,const std::string& text){
+            return prompts::Column{prompts::keyWidth(s.pad,key),measure(text,style.hint)};
+        };
+        auto a=column(key1,first),b=column(key2,second);
+        auto row=prompts::centered(s.keys.w,a,b);
+        float cy=top+rowY*k;
+        auto item=[&](float start,prompts::Column c,float original,int key,const std::string& text,unsigned color){
+            if(c.key>0)keycap(s,key,left+(start+c.key*.5f)*k,cy);
+            float mid=left+(start+c.prefix()+c.text*.5f)*k;
+            caption(mid,cy,style.hint,original,c.text,text,color);
+        };
+        item(row.left,row.first,a.text,key1,first,tint);
+        item(row.right,row.second,b.text,key2,second,cream);
     }
     void roadChoice(const HudFrame& s){
         const auto& card=s.card;
@@ -423,24 +449,45 @@ struct Board {
         label(right-75*k,top+13*k,style.hint,125*k,tr("eta")+"  "+timeText(eta),muted);
         label(mid,top+40*k,style.text,width-42*k,tr(card.body),cream);
         bar({left+22*k,top+65*k},{right-22*k,top+65*k},0x668d9ba6,1);
-        float row=top+76*k;
-        auto offer=[&](const Option& opt,bool roll){
-            if(!opt.label)return;
-            std::string name=tr(opt.label);
-            if(roll&&card.odds>=0)name+="  "+std::to_string(card.odds)+"%";
-            std::string cost;
+        // Use the widest action and cost for the whole card so each key and
+        // reward stays in its own column, even when the middle option is absent.
+        const Option options[]={card.first,card.second,card.third};
+        std::string names[prompts::count],costs[prompts::count];
+        float nameWidths[prompts::count]{},costWidths[prompts::count]{};
+        prompts::Column action{},price{};
+        for(int i=0;i<prompts::count;i++){
+            const auto& opt=options[i];
+            if(!opt.label)continue;
+            auto& name=names[i];auto& cost=costs[i];
+            name=tr(opt.label);
+            if(i==prompts::secondary&&card.odds>=0)name+="  "+std::to_string(card.odds)+"%";
             if(!opt.available)cost=tr("missingItem");
             else{
-                if(opt.amount>0)cost="+"+std::to_string(opt.amount)+" "+tr("coins")+"    ";
-                if(opt.minutes)cost+="+"+std::to_string(opt.minutes)+tr("min")+"    "+timeText(eta+opt.minutes);
+                if(opt.amount>0)cost="+"+std::to_string(opt.amount)+" "+tr("coins");
+                if(opt.minutes){
+                    if(!cost.empty())cost+="    ";
+                    cost+="+"+std::to_string(opt.minutes)+tr("min")+"    "+timeText(eta+opt.minutes);
+                }
             }
-            label(left+width*.416f,row,style.text,width*.47f,name,opt.available?cream:muted);
-            label(right-width*.15f,row,style.hint,width*.26f,cost,opt.available?gold:muted);
-            row+=32*k;
-        };
-        offer(card.first,false);
-        offer(card.second,true);
-        offer(card.third,false);
+            action.key=std::max(action.key,prompts::keyWidth(s.pad,i));
+            nameWidths[i]=measure(name,style.text);costWidths[i]=measure(cost,style.hint);
+            action.text=std::max(action.text,nameWidths[i]);
+            price.text=std::max(price.text,costWidths[i]);
+        }
+        auto row=prompts::centered(s.keys.w,action,price);
+        for(int i=0;i<prompts::count;++i){
+            const auto& slot=s.keys.slots[i];
+            if(!slot.used())continue;
+            float cy=top+slot.y*k;
+            keycap(s,i,left+(row.left+row.first.key*.5f)*k,cy);
+            float nameWidth=std::min(row.first.text,nameWidths[i]);
+            caption(left+(row.left+row.first.prefix()+nameWidth*.5f)*k,cy,style.text,
+                    nameWidths[i],nameWidth,names[i],slot.enabled?cream:muted);
+            if(costs[i].empty())continue;
+            float costWidth=std::min(row.second.text,costWidths[i]);
+            caption(left+(row.right+row.second.text-costWidth*.5f)*k,cy,style.hint,
+                    costWidths[i],costWidth,costs[i],slot.enabled?gold:muted);
+        }
     }
     void workPanel(const HudFrame& s){
         const auto& a=s.work;
@@ -461,10 +508,9 @@ struct Board {
         if(!icon(progressSkin,{pos,ybar},7))dot({pos,ybar},3.5f,gold);
         if(a.ending){
             auto status=tr("workDone")+"     +"+std::to_string(a.minutes)+tr("min");
-            label(left+width*.26f,top+99*k,style.hint,width*.4f,status,gold);
             const char* hint=a.after==Phase::ready?"goToScene":a.after==Phase::running?"resumeRoad":
                 s.awaitingChoice?"nextChoice":"resumeRoad";
-            label(left+width*.765f,top+99*k,style.hint,width*.32f,tr(hint),cream);
+            hints(s,left,top,s.keys.slots[prompts::confirm].y,prompts::count,status,gold,prompts::confirm,tr(hint));
             return;
         }
         auto status=tr("working")+"  "+std::to_string(std::min(99,int(f*100)))+"%";
@@ -502,7 +548,7 @@ struct Board {
         }
         auto area=prompts::panelBox(style,s.keys,w,h);
         k=area.scale;
-        float width=s.keys.w*k,height=s.keys.h*k,left=x+area.left,top=y+area.top,mid=left+width*.5f,right=left+width;
+        float width=s.keys.w*k,left=x+area.left,top=y+area.top,right=left+width;
         auto background=s.state==Phase::choice&&textures[eventSkin]?eventSkin:panelSkin;
         backdrop(s,background,left,top);
         float mainWidth=width-(style.times?172:36)*k,center=left+18*k+mainWidth*.5f;
@@ -522,16 +568,9 @@ struct Board {
         if(progress>start)bar({start,track},{progress,track},gold,2);
         if(!icon(progressSkin,{progress,track},6))smf::circle(draw,{progress,track},3*k,gold,16);
         if(style.hints){
-            float baseline=top+height-(22+.5f*style.hint)*k;
-            auto action=[&](float start,float end,const std::string& text,unsigned tint){
-                Vec size{};
-                smf::measure(&size,text.c_str(),nullptr,false,-1);
-                float labelWidth=std::min(end-start,size.x*style.hint*k/smf::fontSize());
-                label(start+labelWidth*.5f,baseline,style.hint,end-start,text,tint);
-            };
             bool wait=s.state==Phase::running&&!s.last;
-            action(left+width*.133f+(wait?-12:20)*k,mid-5*k,hint.first,wait?muted:cream);
-            action(left+width*.56f+28*k,right-16*k,hint.second,cream);
+            int key=wait?prompts::count:(s.state==Phase::running?prompts::secondary:prompts::confirm);
+            hints(s,left,top,s.keys.slots[prompts::cancel].y,key,hint.first,wait?muted:cream,prompts::cancel,hint.second);
         }
     }
 };
