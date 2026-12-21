@@ -22,6 +22,12 @@ void (*unwrap)();
 Viewport* (*viewport)();
 void* (*foreground)();
 float (*fontSize)();
+void* (*currentFont)();
+const void* (*findGlyph)(void*,unsigned short);
+std::string divider(){
+    auto font=currentFont?currentFont():nullptr;
+    return font&&findGlyph&&findGlyph(font,0xB7)?" · ":" / ";
+}
 void (*measure)(Vec*,const char*,const char*,bool,float);
 void (*line)(void*,Vec,Vec,unsigned,float);
 void (*circle)(void*,Vec,float,unsigned,int);
@@ -40,6 +46,8 @@ bool bind(){
         if(!fn)spdlog::error("Missing SKSE Menu Framework export: {}",symbol);
         return fn!=nullptr;
     };
+    get(currentFont,"igGetFont");
+    get(findGlyph,"ImFont_FindGlyphNoFallback");
     get(sameLine,"igSameLine");
     get(mouseCursor,"igSetMouseCursor");
     get(loadTexture,"LoadTexture");
@@ -73,12 +81,18 @@ std::string horseTime(int minutes){
 }
 bool followCamera=true;
 std::string threatText(Threat t,int size){
-    return tr(threatName(t))+"  "+std::to_string(size)+tr(typeIndex(t)>=3&&!soldiers(t)?"animals":"people");
+    return tr(threatName(t))+"  "+std::to_string(size)+tr(typeIndex(t)>=3&&typeIndex(t)<=typeIndex(Threat::troll)||t==Threat::spider?"animals":"people");
 }
 Config settings;
 std::string rateKey(const char* key){return std::string("Rate_")+key;}
 bool storiesEnabled=true;
-int sampleTale=0;
+int sampleTale=0,storySelection=16;
+const char* historyName(int i){
+    if(i==vanillaEvent)return "vanilla";
+    return i<firstAttack?taleNames[i]:rb::names[i-firstAttack];
+}
+constexpr const char* weightKeys[]={"CombatWeight","PeaceWeight","WildWeight","CrimeWeight"};
+constexpr const char* weightLabels[]={"roadCombat","roadPeace","roadWild","roadCrime"};
 bool enabled=true,simulate=false,encounters=true,forceNext=false;
 bool vanillaEvents=true,forceVanilla=false;
 bool logEnabled=true,blockFallback=true;
@@ -105,6 +119,14 @@ void saveSettings(){
            <<"\nSeconds="<<seconds<<"\nShortTenths="<<shortTenths<<"\nShowRoute="<<showRoute<<"\nLog="<<logEnabled<<"\n";
         for(size_t i=0;i<rb::names.size();i++)out<<rb::names[i]<<"="<<settings.allowed[i]<<"\n";
         out<<"RoadStories="<<storiesEnabled<<"\nStoryChance="<<settings.stories.chance<<"\n";
+        auto& pref=settings.stories.tuning;
+        out<<"Recent="<<pref.recent<<"\nFollowUps="<<pref.chains<<"\nSummary="<<pref.summary<<"\nEffects="<<pref.effects<<"\n";
+        for(int i=0;i<4;i++)out<<weightKeys[i]<<"="<<pref.weights[i]<<"\n";
+        for(int i=1;i<historySize;i++)out<<"Hours_"<<historyName(i)<<"="<<pref.hours[i]<<"\nGrade_"<<historyName(i)<<"="<<pref.grades[i]<<"\n";
+        out<<"EscapeRisk="<<settings.stories.escapeRisk<<"\n";
+        out<<"CheckRisk="<<settings.stories.checkRisk<<"\n";
+        out<<"RedChance="<<settings.stories.redChance<<"\n";
+        out<<"MaiqDanger="<<settings.stories.maiqDanger<<"\n";
         for(size_t i=1;i<taleNames.size();i++)out<<taleNames[i]<<"="<<settings.stories.allow[i]<<"\n";
         for(size_t i=0;i<rb::names.size();i++)out<<rateKey(rb::names[i])<<"="<<settings.rates[i]<<"\n";
         for(size_t i=1;i<taleNames.size();i++)out<<rateKey(taleNames[i])<<"="<<settings.stories.rates[i]<<"\n";
@@ -150,6 +172,7 @@ void generalTab(){
     if(checkbox(tr("log").c_str(),&logEnabled))spdlog::set_level(logEnabled?spdlog::level::info:spdlog::level::off);
     label(tr("network")+"  "+std::to_string(mainland.size())+"  /  "+std::to_string(island.size()));
     label(tr("clock")+"  "+tr(clockReady?"ok":"unavailable"));
+    if(!lastReport.empty())label(lastReport);
     if(!diagnostic.empty())label(tr("last")+"  "+diagnostic);
 }
 void rateRow(const char* key,bool& enabledType,int& rate,int shared){
@@ -200,17 +223,56 @@ void encounterTab(){
     if(storiesEnabled){
         range("storyChance",settings.stories.chance,0,100,"%d%%");
         if(simulate){
-            range("demoStory",sampleTale,0,12,"%d");
-            sampleTale=std::clamp(sampleTale,0,12);
+            range("demoStory",sampleTale,0,lastStory,"%d");
+            sampleTale=std::clamp(sampleTale,0,lastStory);
             label(tr("demoHint")+"  "+tr(taleNames[sampleTale]));
         }
-        for(size_t i=1;i<taleNames.size();i++)rateRow(taleNames[i],settings.stories.allow[i],settings.stories.rates[i],settings.stories.chance);
+        range("escapeRisk",settings.stories.escapeRisk,0,100,"%d%%");
+        settings.stories.escapeRisk=std::clamp(settings.stories.escapeRisk,0,100);
+        range("checkRisk",settings.stories.checkRisk,0,100,"%d%%");
+        settings.stories.checkRisk=std::clamp(settings.stories.checkRisk,0,100);
+        range("redChance",settings.stories.redChance,0,100,"%d%%");
+        settings.stories.redChance=std::clamp(settings.stories.redChance,0,100);
+        label(tr("maiqRateHint"));
+        range("maiqDanger",settings.stories.maiqDanger,0,100,"%d%%");
+        settings.stories.maiqDanger=std::clamp(settings.stories.maiqDanger,0,100);
+        auto& pref=settings.stories.tuning;
+        separator();label(tr("roadCategory"));
+        for(int i=0;i<4;i++){
+            range(weightLabels[i],pref.weights[i],0,200,"%d%%");
+            pref.weights[i]=std::clamp(pref.weights[i],0,200);
+        }
+        checkbox(tr("roadRecent").c_str(),&pref.recent);
+        checkbox(tr("roadChains").c_str(),&pref.chains);
         label(tr("storyControls"));
+    }
+    {
+        auto& pref=settings.stories.tuning;
+        separator();label(tr("roadInfo"));
+        range("roadPage",storySelection,1,vanillaEvent,"%d");
+        storySelection=std::clamp(storySelection,1,vanillaEvent);
+        if(button(tr("roadPrev").c_str(),{}))storySelection=storySelection==1?vanillaEvent:storySelection-1;
+        if(sameLine)sameLine(0,-1);
+        if(button(tr("roadNext").c_str(),{}))storySelection=storySelection==vanillaEvent?1:storySelection+1;
+        int i=storySelection;
+        auto key=historyName(i);
+        if(i<firstAttack){
+            rateRow(key,settings.stories.allow[i],settings.stories.rates[i],settings.stories.chance);
+            if(i>=16)label(tr(adventures[i-16].body));
+        }else label(tr(key));
+        range("roadHours",pref.hours[i],0,720,"%d h");pref.hours[i]=std::clamp(pref.hours[i],0,720);
+        if(i!=vanillaEvent){
+        range("roadGrade",pref.grades[i],0,3,"%d");pref.grades[i]=std::clamp(pref.grades[i],0,3);
+        label(tr(("roadGrade"+std::to_string(pref.grades[i])).c_str())+" / "+tr(weightLabels[category(i)]));
+        label(tr("roadDelayHint"));
+        }
     }
     label(tr("evade"));
     label(tr("forceHint"));
 }
 void interfaceTab(){
+    smf::checkbox(tr("roadSummary").c_str(),&settings.stories.tuning.summary);
+    smf::checkbox(tr("roadEffects").c_str(),&settings.stories.tuning.effects);
     using namespace smf;
     checkbox(tr("showRoute").c_str(),&showRoute);
     auto toggle=[](const char* key,bool& value){
@@ -257,7 +319,7 @@ void __stdcall settingsPage(){
     std::unique_lock lock(guard,std::try_to_lock);
     if(!lock)return;
     using namespace smf;
-    label(tr("road")+"   /   0.12.0");
+    label(tr("road")+"   /   0.16.0");
     if(isTravelling()){label(tr("busy"));return;}
     render();
     separator();

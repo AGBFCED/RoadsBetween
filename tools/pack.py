@@ -2,7 +2,7 @@ from pathlib import Path
 import ctypes as c
 import argparse, re, struct, zipfile
 
-VERSION="0.12.0"
+VERSION="0.16.0"
 TARGETS={
     "1.5.97":(0x01050610,0x02000140,"version-1-5-97-0.bin"),
     "1.6.1170":(0x01064920,0x02020060,"versionlib-1-6-1170-0.bin"),
@@ -17,6 +17,7 @@ def smoke(dll,game):
     raw=dll.read_bytes()
     for version,(_,_,file) in TARGETS.items():
         assert (file.encode() in raw)==(version==game),file
+    assert ("Roads Between "+VERSION+" |").encode() in raw, "Stale DLL"
     api=c.CDLL(str(dll.resolve()))
     q=api.SKSEPlugin_Query
     q.argtypes=[c.POINTER(Query),c.POINTER(Info)]
@@ -32,7 +33,7 @@ def smoke(dll,game):
         expected=(r,s,editor)==(runtime,skse,0)
         query=Query(s,r,0,editor)
         assert q(c.byref(query),c.byref(info))==expected,(game,r,s,editor)
-        assert info.name==b'RoadsBetween' and info.release==15
+        assert info.name==b'RoadsBetween' and info.release==22
         # Stop before SKSE::Init. Never initialise the engine with a fake interface.
         if not expected:
             assert not load(c.byref(query))
@@ -40,7 +41,7 @@ def smoke(dll,game):
     if game=="1.6.1170":
         # SKSE 2.2.6 checks the data export even if Query is never called.
         metadata=bytes((c.c_ubyte*0x350).in_dll(api,"SKSEPlugin_Version"))
-        assert struct.unpack_from("<II",metadata)==(1,0x000c0000)
+        assert struct.unpack_from("<II",metadata)==(1,0x00100000)
         assert metadata[8:264].split(b"\0")[0]==b"RoadsBetween"
         assert struct.unpack_from("<II",metadata,0x304)==(0,4)
         assert struct.unpack_from("<16I",metadata,0x30c)==(runtime,)+(0,)*15
@@ -53,20 +54,27 @@ def check_translations():
     keys=[]
     for lang in ['en','ko']:
         lines=Path('data',lang+'.txt').read_text(encoding='utf8').splitlines()
+        # Bundled text must render without optional symbol fonts.
+        for line in lines:
+            assert all(0x20<=ord(c)<=0x7e or 0xac00<=ord(c)<=0xd7a3 for c in line),line
         kv=dict(row.split('=',1) for row in lines)
         assert len(lines)==len(kv) and all(kv.values())
         keys.append(set(kv))
     assert keys[0]==keys[1]
     rates={row[5:]:v for row,v in (line.split("=",1) for line in
-        Path("data/RoadsBetween.ini").read_text(encoding="utf8").splitlines()) if row.startswith("Rate_")}
-    assert len(rates)==19 and set(rates)<=keys[0] and set(rates.values())=={"-1"}
-    timed=set(re.findall(r'(?:"([A-Za-z]+)",(?:[1-9][0-9]*|companyMinutes\(\)|int\(std::ceil))', Path("src/choices.hpp").read_text(encoding="utf8")))
-    assert len(timed)==24,timed
+        Path("data/RoadsBetween.ini").read_text(encoding="utf8").splitlines() if "=" in line) if row.startswith("Rate_")}
+    assert len(rates)==89 and set(rates)<=keys[0] and set(rates.values())=={"-1"}
+    timed=set(re.findall(r'(?:"([A-Za-z]+)",(?:[1-9][0-9]*|route\.total\(\)|companyMinutes\(\)|int\(std::ceil))', Path("src/choices.hpp").read_text(encoding="utf8")))
+    assert len(timed)==27,timed
     for name in timed:
         assert name+"Begin" in keys[0] and name+"Mid" in keys[0],name
     assert {"recoverGear","troll","working","workDone","goToScene","nextChoice","imperials","stormcloaks"}<=keys[0]
     for path in Path('src').glob('*'):
         assert set(re.findall(r'(?:tr|tell|range|toggle|edit)\("([a-zA-Z]+)"',path.read_text(encoding='utf8')))<=keys[0]
+    catalogue=Path("src/adventures.hpp").read_text(encoding='utf8')
+    story_keys=set(re.findall(r'"([a-zA-Z]+)"',catalogue))
+    assert story_keys<=keys[0],story_keys-keys[0]
+    assert len(re.findall(r'^(?:### )\d+\. ',Path('ENCOUNTERS-0.15.md').read_text(encoding='utf8'),re.M))==65
     for src in ("stories.hpp","choices.hpp"):
         required=set(re.findall(r'"([a-zA-Z]+)"',Path('src',src).read_text(encoding='utf8')))
         assert required<=keys[0],required-keys[0]
@@ -75,8 +83,11 @@ if __name__=='__main__':
     parser.add_argument("--se",type=Path,default=Path("build/outvs"))
     parser.add_argument("--ae",type=Path,default=Path("build/outae"))
     args=parser.parse_args()
-    binaries={v:folder/"Release/RoadsBetween.dll" for v,folder in zip(TARGETS,(args.se,args.ae))}
+    binaries={"1.5.97":args.se/"Release/RoadsBetween.dll",
+              "1.6.1170":args.ae/"Release/RoadsBetween.dll"}
     for game,dll in binaries.items():smoke(dll,game)
+    import subprocess,sys
+    subprocess.run([sys.executable,'tools/expansion.py','--check'],check=True)
     check_translations()
     Path('dist').mkdir(exist_ok=True)
     root='SKSE/Plugins/'
@@ -93,7 +104,7 @@ if __name__=='__main__':
                 z.write(Path('data')/name,root+'RoadsBetween/'+name)
             for name in ['spdlog','rapidcsv','lib','zlib']:
                 z.write(Path('build')/name/'LICENSE',root+'RoadsBetween/licenses/'+name+'.txt')
-            for doc in ['README.md','BUILD.md','ENCOUNTERS.md','CHANGELOG.md']:
+            for doc in ['README.md','BUILD.md','ENCOUNTERS.md','ENCOUNTERS-0.15.md','CHANGELOG.md']:
                 z.write(doc,root+'RoadsBetween/'+doc)
         with zipfile.ZipFile(archive) as z:
             assert not z.testzip() and all(n.startswith((root,"Interface/RoadsBetween/")) for n in z.namelist())
@@ -102,7 +113,7 @@ if __name__=='__main__':
             assert z.read(skins[2].as_posix())==skins[2].read_bytes()
         print('PASS MO2',archive)
     source=Path(f"dist/RoadsBetween-{VERSION}-source.zip")
-    files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','CHANGELOG.md','.gitignore','CMakeLists.txt','build.cmd']]
+    files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','ENCOUNTERS-0.15.md','CHANGELOG.md','.gitignore','CMakeLists.txt','build.cmd']]
     files.extend(skins+[Path("tools/skin.ps1"),Path("tools/buttons.ps1")])
     for directory in ['src','tests','tools','data']:
         files.extend(sorted(p for p in Path(directory).iterdir() if p.is_file() and p.suffix in

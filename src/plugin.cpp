@@ -8,6 +8,7 @@
 #include "prompts.hpp"
 #include "mounted.hpp"
 #include "runtime.hpp"
+#include "combat.hpp"
 
 namespace {
 using namespace rb;
@@ -66,6 +67,8 @@ struct History {
 } history;
 MountedCooldown mounted;
 int prisonerMemory=0;
+RoadMemory roadMemory{};
+std::string lastReport,ruinHint;
 Clock::time_point backInGame{};
 double cachedDay=-1;
 double gameDay(){
@@ -91,8 +94,8 @@ void discard(){
     clearHud();
     mapui::suppress(nullptr);
     cursorHidden(false);
-    ++serial;trip.reset();pending.reset();input=Action::none;
-    prisonerMemory=0;mounted={};backInGame={};cachedDay=-1;horseNoticeUntil={};
+    ++serial;trip.reset();pending.reset();retired.clear();input=Action::none;
+    prisonerMemory=0;roadMemory={};lastReport.clear();ruinHint.clear();mounted={};backInGame={};cachedDay=-1;horseNoticeUntil={};
 }
 void endMap(Map*){
     mapui::suppress(nullptr);
@@ -194,6 +197,11 @@ void animate(Map* m,float dt,std::uint32_t t){
     }
     auto beat=trip->tales.beat;
     bool waiting=trip->work.ending!=nullptr;
+    if(before==Phase::scene&&a!=Action::none&&trip->tales.active==Tale::checkpoint){
+        auto& site=trip->route.steps[trip->last].site;
+        spdlog::info("session {} checkpoint owner {} side {} prisoner {} beat {} action {}",serial,
+            site.owner,trip->cfg.stories.side,trip->tales.ledger.memory,int(beat),int(a));
+    }
     trip->act(a);
     if(before==Phase::running){
         double wait=std::min(delta,focusDelay);focusDelay-=wait;
@@ -203,7 +211,7 @@ void animate(Map* m,float dt,std::uint32_t t){
     if(before==Phase::activity&&!waiting)trip->advance(std::min(delta,.1));
     if(before!=trip->state||waiting!=(trip->work.ending!=nullptr)||(before==Phase::scene&&beat!=trip->tales.beat)){
         if(trip->state==Phase::scene&&before==Phase::running){
-            if(trip->tales.active==Tale::flood)bridgeRoute(*trip);
+            if(trip->tales.active==Tale::flood||trip->tales.active==Tale::rockfall)bridgeRoute(*trip);
             spdlog::info("session {} roadside {} at {:.1f} min",serial,taleNames[numberOf(trip->tales.active)],trip->elapsed);
         }
         armed=now+std::chrono::milliseconds(220);
@@ -219,7 +227,7 @@ void animate(Map* m,float dt,std::uint32_t t){
         spdlog::info("stop {} time {:.3f}, {} {}, WETrigger {:X}",ticket->target.node,ticket->target.minutes,threatName(ticket->threat),ticket->count,ticket->target.trigger);
         if(simulate){
             auto result=tr("done")+"  "+timeText(startHour*60+ticket->target.minutes)+"  "+
-               (ticket->target.trigger?tr("vanilla"):(ticket->count?threatText(ticket->threat,ticket->count):tr("arrive")));
+               (ticket->target.trigger?tr("vanilla"):(ticket->count?threatText(ticket->threat,ticket->count):tr(ticket->ledger.meeting==Meeting::nazeem?"duelStart":"arrive")));
             RE::DebugNotification(result.c_str());
         }else if(recheck(.5) && clockAvailable()){
             pending.emplace(*ticket);hideMap();
@@ -240,11 +248,7 @@ Action key(RE::ButtonEvent* b){
         if(k==0x2000)return Action::back;
         if(k==0x4000)return Action::stop;
         break;
-    case RE::INPUT_DEVICE::kMouse:
-        if(k==0)return trip->state==Phase::running?Action::stop:Action::accept;
-        if(k==2&&trip->state==Phase::scene)return Action::stop;
-        if(k==1)return Action::back;
-        break;
+    case RE::INPUT_DEVICE::kMouse:return prompts::mouseAction(trip->state,k);
     default:break;
     }
     return Action::none;
@@ -266,9 +270,10 @@ Result controls(RE::MenuControls* self,Events ev,Source* source){
             for(auto e=ev?*ev:nullptr;e;e=e->next){
                 if(auto b=e->AsButtonEvent();b&&b->IsDown()){
                     auto d=b->GetDevice();
+                    if(trip&&trip->state==Phase::running&&d==RE::INPUT_DEVICE::kMouse)continue;
                     if(d==RE::INPUT_DEVICE::kGamepad)device.key(true);
                     if(d==RE::INPUT_DEVICE::kKeyboard||d==RE::INPUT_DEVICE::kMouse)device.key(false);
-                }else if(auto move=e->AsMouseMoveEvent())device.mouse(move->mouseInputX,move->mouseInputY);
+                }else if(auto move=e->AsMouseMoveEvent()){if(!trip)device.mouse(move->mouseInputX,move->mouseInputY);}
                 else if(auto stick=e->AsThumbstickEvent())device.stick(stick->xValue,stick->yValue);
             }
         }
@@ -330,8 +335,10 @@ void message(SKSE::MessagingInterface::Message* msg){
 }
 void save(Ser* s){
     std::scoped_lock lock(guard);
+    s->WriteRecord('RB15',1,roadMemory);
     if(prisonerMemory)s->WriteRecord('RBPM',1,prisonerMemory);
-    if(history.until>0)s->WriteRecord('RB01',1,history);
+    if(history.until>0||hasActors(history))s->WriteRecord('RB01',1,history);
+    for(auto& group:retired)s->WriteRecord('RBRT',1,group);
     if(mounted.arrival>=0)s->WriteRecord('RBHC',1,mounted.arrival);
 }
 void load(Ser* s){
@@ -339,6 +346,10 @@ void load(Ser* s){
     discard();history={};
     unsigned type,version,length;
     while(s->GetNextRecordInfo(type,version,length)){
+        if(type=='RB15'&&version==1&&length==sizeof(RoadMemory)){
+            RoadMemory memory{};
+            if(s->ReadRecordData(memory)==sizeof(memory)&&memory.valid())roadMemory=memory;
+        }
         if(type=='RBPM'&&version==1&&length==sizeof(int)){
             int choice=0;
             if(s->ReadRecordData(choice)==sizeof choice&&choice>=-1&&choice<=1)prisonerMemory=choice;
@@ -347,7 +358,7 @@ void load(Ser* s){
             double day=-1;
             if(s->ReadRecordData(day)==sizeof day&&std::isfinite(day)&&day>=0)mounted.arrival=day;
         }
-        if(type=='RB01'&&version==1&&length==sizeof(History)){
+        if((type=='RB01'||type=='RBRT')&&version==1&&length==sizeof(History)){
             History h{};
             if(s->ReadRecordData(h)!=sizeof h)continue;
             for(int i=0;i<5;i++){
@@ -356,7 +367,8 @@ void load(Ser* s){
                     h.ids[i]=id;h.bases[i]=base;
                 }else h.ids[i]=0;
             }
-            history=h;
+            if(type=='RB01')history=h;
+            else if(hasActors(h))retired.push_back(h);
         }
     }
 }
@@ -368,7 +380,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
     SKSE::PluginVersionData info{};
     info.PluginName("RoadsBetween");
     info.AuthorName("AGBFCED");
-    info.PluginVersion({0,12,0,0});
+    info.PluginVersion({0,16,0,0});
     info.CompatibleVersions({gameVersion});
     info.UsesStructsPost629();
     info.MinimumRequiredXSEVersion(loaderVersion);
@@ -377,7 +389,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
 #endif
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
     if(!info)return false;
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=15;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=22;
     return compatible(skse);
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* skse){
@@ -406,6 +418,18 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         settings.gapMinutes=number("EncounterGapMinutes",0,120,15);
         storiesEnabled=number("RoadStories",0,1,1);
         settings.stories.chance=number("StoryChance",0,100,18);
+        auto& pref=settings.stories.tuning;
+        pref.recent=number("Recent",0,1,1);pref.chains=number("FollowUps",0,1,1);
+        pref.summary=number("Summary",0,1,1);pref.effects=number("Effects",0,1,1);
+        for(int i=0;i<4;i++)pref.weights[i]=number(weightKeys[i],0,200,100);
+        for(int i=1;i<historySize;i++){
+            pref.hours[i]=number((std::string("Hours_")+historyName(i)).c_str(),0,720,72);
+            pref.grades[i]=number((std::string("Grade_")+historyName(i)).c_str(),0,3,pref.grades[i]);
+        }
+        settings.stories.escapeRisk=number("EscapeRisk",0,100,30);
+        settings.stories.checkRisk=number("CheckRisk",0,100,25);
+        settings.stories.redChance=number("RedChance",0,100,20);
+        settings.stories.maiqDanger=number("MaiqDanger",0,100,40);
         for(size_t i=1;i<taleNames.size();i++)settings.stories.allow[i]=number(taleNames[i],0,1,1);
         for(size_t i=1;i<taleNames.size();i++)
             settings.stories.rates[i]=number(rateKey(taleNames[i]).c_str(),-1,100,-1);
@@ -423,7 +447,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.12.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.16.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

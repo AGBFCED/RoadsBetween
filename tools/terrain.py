@@ -8,11 +8,11 @@ out=['#pragma once','// Local road survey. See tools/terrain.py.','namespace rb:
 for island in [False,True]:
     sys.argv[1]=str(root/('Dragonborn.esm' if island else 'Skyrim.esm'))
     world=0x2000800 if island else 60
-    objs={i:name(d) for t,i,d,w,c in records('STAT TREE FLOR MSTT')}
+    objs={i:name(d) for t,i,d,w,c in records('STAT TREE FLOR MSTT ACTI')}
     loc={i:uid(d,b'PNAM') for t,i,d,w,c in records('LCTN')}
     trees=Counter()
     holds=[0x16769,0x1676a,0x1676b,0x1676c,0x1676d,0x1676e,0x1676f,0x16770,0x16772]
-    sites={k:set() for k in (['shelters'] if island else ['bridges','graves','marsh','army','wood','town','camps'])}
+    sites={k:set() for k in (['shelters'] if island else ['bridges','graves','marsh','army','wood','town','camps','nirnroots'])}
     region={}
     for t,i,d,w,c in records('WRLD CELL REFR'):
         if w!=world:continue
@@ -33,6 +33,7 @@ for island in [False,True]:
             continue
         if re.match('Tree(PineForest|Aspen|FallForest)',n):trees[x//4096,y//4096]+=1
         if re.match('Bridge(01|Short|Long|Narrow)|DragonBridge01|ImpExtBridge01|RiverwoodBridge',n):sites['bridges'].add((x,y,z))
+        if n=='TreeFloraNirnroot01':sites['nirnroots'].add((x,y,z))
         if 'Tombstone' in n or marker==7:sites['graves'].add((x,y,z))
         if 'SwampFungal' in n or 'DeathBell' in n:sites['marsh'].add((x,y,z))
         if marker in (6,16,17):sites['army'].add((x,y,z))

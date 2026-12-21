@@ -63,7 +63,47 @@ int main(int argc,char** argv){
             std::cout<<"route WETrigger sites "<<count<<"\n";total+=count;
         }
         CHECK(total>0);
+        // Replay a Stormcloak inspection on the Windhelm -> Whiterun approach.
+        // Ownership and the provisional Imperial faction are game-thread inputs.
+        auto inspection=graph.route({135001,34101,-12575},{18942,-7426,-3647});CHECK(inspection);
+        bindEvents(*inspection,events);
+        for(auto& step:inspection->steps)if(step.site.road)step.site.owner=2;
+        Config neutral;neutral.bandits=neutral.vanilla=false;
+        neutral.stories.war=neutral.stories.mainland=true;
+        neutral.stories.side=civilWarSide({},{},true,false,1);
+        neutral.stories.rates[numberOf(Tale::checkpoint)]=100;
+        neutral.stories.allow[numberOf(Tale::checkpoint)]=true;
+        Session inspect(*inspection,neutral,7);inspect.act(Action::accept);inspect.advance(30);
+        CHECK(inspect.tales.active==Tale::checkpoint&&std::string(inspect.card().first.label)=="declareNeutral");
+        auto& stop=inspect.route.steps[inspect.last];
+        inspect.act(Action::accept);inspect.advance(10);
+        CHECK(inspect.work.ending&&inspect.work.minutes==20);
+        inspect.act(Action::accept);inspect.advance(30);
+        auto passed=inspect.take();CHECK(passed&&passed->endpoint&&passed->count==0);
+        std::cout<<"PASS Windhelm -> Whiterun at "<<stop.minutes<<" min node "<<stop.node
+                 <<": neutral +20 min, 0 soldiers, reached destination\n";
+
         auto sample=graph.route({19345,-46708,-143},{-66471,103993,-8497});CHECK(sample);
+        size_t whiterun=0,plants=0;
+        for(const auto& step:sample->steps){
+            if(!step.halt||step.trigger||step.minutes<5||sample->total()-step.minutes<5)continue;
+            if(nearWhiterun(step.pos)&&sample->battleSite(step.node))++whiterun;
+            for(auto point:terrain::nirnroots)if(distance(step.pos,point)<=3800){++plants;break;}
+        }
+        std::cout<<"Whiterun combat sites "<<whiterun<<", nirnroot stops "<<plants<<" on sample route\n";
+        CHECK(plants>0);
+        auto local=graph.route({19345,-46708,-143},{18942,-7426,-3647});CHECK(local);
+        bindEvents(*local,events);
+        Config duel;duel.bandits=false;duel.vanilla=false;
+        duel.stories.mainland=duel.stories.nazeemAlive=true;
+        duel.stories.allow[numberOf(Tale::nazeem)]=true;duel.stories.chance=100;
+        for(auto& step:local->steps)step.site.whiterun=nearWhiterun(step.pos);
+        Session trip(*local,duel,7);trip.act(Action::accept);trip.advance(30);
+        CHECK(trip.tales.active==Tale::nazeem&&trip.route.steps[trip.last].site.whiterun);
+        trip.act(Action::back);trip.act(Action::accept);
+        auto fight=trip.take();CHECK(fight&&fight->ledger.meeting==Meeting::nazeem);
+        CHECK(distance(fight->spots[0],fight->target.pos)>=670);
+        std::cout<<"PASS Riverwood to Whiterun dialogue and duel location\n";
         Config rules;rules.bandits=rules.vanilla=false;rules.stories.start=9;rules.stories.chance=100;
         rules.stories.allow[numberOf(Tale::cart)]=true;
         rules.stories.stock[iron]=1;Session demo(*sample,rules,7);demo.act(Action::accept);demo.advance(30);
@@ -71,7 +111,7 @@ int main(int argc,char** argv){
         demo.act(Action::accept);CHECK(demo.state==Phase::activity);
         demo.advance(8);CHECK(demo.work.ending&&demo.work.fraction()==1);
         demo.advance(3);CHECK(demo.state==Phase::activity);demo.act(Action::accept);demo.advance(30);
-        auto arrived=demo.take();CHECK(arrived&&arrived->endpoint&&arrived->ledger.delta[gold]==52&&arrived->ledger.delta[iron]==-1);
+        auto arrived=demo.take();CHECK(arrived&&arrived->endpoint&&arrived->ledger.delta[gold]==90&&arrived->ledger.delta[iron]==-1);
         std::cout<<"PASS road eligibility and single cart on installed profile\n";
         int checked=0;
         for(size_t i=1;i+1<sample->steps.size()&&checked<6;++i){

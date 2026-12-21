@@ -8,6 +8,36 @@ constexpr Art art[2][count]{
     {{"E","KeyE"},{"R","KeyR"},{"Esc","KeyEsc"}},
     {{"A","PadA"},{"X","PadX"},{"B","PadB"}}
 };
+// Map cursor input and the three direct story buttons are independent.
+struct MapPointer {
+    std::uint32_t count=0;
+    float x=0,y=0;
+    template<class Movie> void suspend(Movie* movie){
+        if(!movie||!movie->GetMouseCursorCount())return;
+        if(!count){
+            count=movie->GetMouseCursorCount();
+            std::uint32_t buttons=0;
+            movie->GetMouseState(0,&x,&y,&buttons);
+        }
+        movie->NotifyMouseState(-32768.f,-32768.f,0);
+        movie->SetMouseCursorCount(0);
+    }
+    template<class Movie> void restore(Movie* movie){
+        if(movie&&count){
+            movie->SetMouseCursorCount(count);
+            movie->NotifyMouseState(x,y,0);
+        }
+        count=0;
+    }
+};
+constexpr Action mouseAction(Phase state,unsigned button){
+    if(state!=Phase::preview&&state!=Phase::scene&&state!=Phase::choice&&
+       state!=Phase::stopPrompt&&state!=Phase::activity)return Action::none;
+    if(button==0)return Action::accept;
+    if(button==1)return Action::back;
+    if(button==2&&state==Phase::scene)return Action::stop;
+    return Action::none;
+}
 struct Device {
     bool pad=false;
     void key(bool controller){pad=controller;}

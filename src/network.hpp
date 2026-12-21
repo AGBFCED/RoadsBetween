@@ -295,7 +295,11 @@ inline std::optional<Plan> Network::route(Point from,Point to,std::optional<Poin
                 nextAmbush=prefix[i]+22000;
             }
         }
-        if(prefix[i]>=nextStop)halt[i]=true;
+        if(!halt[i]&&prefix[i]>=nextStop){
+            halt[i]=true;
+            Zone z{1000+ids[i]};
+            if(layout(i,z))result.storyZones.push_back(z);
+        }
         if(halt[i])nextStop=prefix[i]+11000;
     }
     // Reduce tiny zigzags from triangle centroids. Never skip a stop or a turn.

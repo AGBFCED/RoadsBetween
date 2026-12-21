@@ -8,7 +8,16 @@ Bag supplies(Player* p){
     for(int i=0;i<supplyCount;++i)if(auto item=objectFor(i))b[i]=std::max(0,p->GetItemCount(item));
     return b;
 }
+RE::SpellItem* charitySpell(){return RE::TESForm::LookupByID<RE::SpellItem>(0xeef58);}
+RE::Actor* nazeemActor(){
+    auto a=RE::TESForm::LookupByID<RE::Actor>(0x1a6a4);
+    return a&&!a->IsDead()&&!a->IsDisabled()&&!a->IsDeleted()&&!a->IsInCombat()?a:nullptr;
+}
+constexpr unsigned holdCrime(int which);
+#include "road_effects.hpp"
 bool canPay(Player* p,const Ledger& ledger){
+    if(!validateEffects(p,ledger))return false;
+    if(ledger.charity&&(!charitySpell()||!p->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant)))return false;
     for(int i=0;i<supplyCount;++i)if(int n=ledger.delta[i]){
         auto item=objectFor(i);
         if(!item||(n<0&&p->GetItemCount(item)<-n))return false;
@@ -16,7 +25,12 @@ bool canPay(Player* p,const Ledger& ledger){
     return true;
 }
 void settle(Player* p,Ledger& ledger){
+    applyEffects(p,ledger);
     if(ledger.changed)prisonerMemory=ledger.memory;
+    if(std::exchange(ledger.charity,false)){
+        auto caster=p->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant);
+        caster->CastSpellImmediate(charitySpell(),true,p,1.f,false,10.f,p);
+    }
     for(int i=0;i<supplyCount;++i)if(int n=std::exchange(ledger.delta[i],0)){
         auto item=objectFor(i);
         if(!item)continue;
@@ -33,8 +47,8 @@ bool closeTo(Point p,const Point (&sites)[N],double radius,bool flat=false){
     }
     return false;
 }
-int holdFor(Point p){
-    double best=4.01;int index=-1;
+int holdFor(Point p,double best=4.01){
+    int index=-1;
     for(auto& cell:terrain::holds){
         double dx=cell.x+.5-p.x/4096.,dy=cell.y+.5-p.y/4096.;
         double d=dx*dx+dy*dy;
@@ -42,14 +56,17 @@ int holdFor(Point p){
     }
     return index;
 }
+constexpr unsigned holdCrime(int which){
+    constexpr unsigned crime[]={0x2816c,0x267e3,0x2816f,0x2816b,0x2816e,0x2816d,0x28170,0x29db0,0x267ea};
+    return which>=0&&which<9?crime[which]:0;
+}
 struct District {int owner=0,bounty=0;};
 District district(int which){
     constexpr unsigned holds[]={0x16769,0x1676a,0x1676b,0x1676c,0x1676d,0x1676e,0x1676f,0x16770,0x16772};
-    constexpr unsigned crime[]={0x2816c,0x267e3,0x2816f,0x2816b,0x2816e,0x2816d,0x28170,0x29db0,0x267ea};
     District d;
     if(which<0||which>=9)return d;
     auto loc=RE::TESForm::LookupByID<RE::BGSLocation>(holds[which]);
-    auto faction=RE::TESForm::LookupByID<RE::TESFaction>(crime[which]);
+    auto faction=RE::TESForm::LookupByID<RE::TESFaction>(holdCrime(which));
     if(loc&&faction){
         for(auto& k:loc->keywordData)if(k.keyword&&k.keyword->GetFormID()==0x2a456&&(k.data==1||k.data==2))d.owner=int(k.data);
         d.bounty=faction->GetCrimeGold();
@@ -64,7 +81,7 @@ bool isDragonActor(RE::Actor* a){
 void tagRoad(Plan& road,const JourneyRules& r,size_t first=1){
     const bool mainlandRoad=travelWorld==60;
     std::array<District,9> holds{};
-    if(r.war&&mainlandRoad)for(int i=0;i<9;i++)holds[i]=district(i);
+    if(mainlandRoad)for(int i=0;i<9;i++)holds[i]=district(i);
     for(size_t i=first;i+1<road.steps.size();i++){
         auto& step=road.steps[i];auto& s=step.site;auto p=step.pos;
         if(r.rain&&s.river&&step.walkable)step.halt=true;
@@ -72,8 +89,19 @@ void tagRoad(Plan& road,const JourneyRules& r,size_t first=1){
         if(solstheim&&travelWorld==solstheim)s.shelter=closeTo(p,terrain::shelters,3500);
         if(!step.halt&&!safe(step.node))continue;
         s.isolated=!mainlandRoad||!closeTo(p,terrain::town,5200);
-        if(!mainlandRoad)continue;
+        if(!mainlandRoad){
+            if(solstheim&&travelWorld==solstheim){
+                s.crimeFaction=(solstheim&0xff000000)|0x18279;s.district=9;
+                if(auto law=localLaw(9))s.bounty=law->GetCrimeGold();
+            }
+            continue;
+        }
+        s.whiterun=nearWhiterun(p);
+        s.rootBank=closeTo(p,terrain::nirnroots,3800);
         int hold=holdFor(p);
+        s.district=hold>=0?hold:holdFor(p,1e6);
+        s.crimeFaction=holdCrime(s.district);
+        if(s.district>=0)s.bounty=holds[s.district].bounty;
         s.forest=closeTo(p,terrain::wood,4600,true);
         s.grave=closeTo(p,terrain::graves,8500);
         s.army=closeTo(p,terrain::army,16000);
@@ -128,20 +156,34 @@ int playerSide(Player* player){
     auto imperials=RE::TESForm::LookupByID<RE::TESFaction>(0x2bf9a);
     auto sons=RE::TESForm::LookupByID<RE::TESFaction>(0x2bf9b);
     auto allegiance=RE::TESForm::LookupByID<RE::TESGlobal>(0x23a43);
-    int tie=allegiance&&(allegiance->value==1||allegiance->value==2)?int(allegiance->value):0;
-    return civilWarSide(imperials&&player->IsInFaction(imperials),sons&&player->IsInFaction(sons),tie);
+    auto oath=[](unsigned id){
+        auto q=RE::TESForm::LookupByID<RE::TESQuest>(id);
+        return q?Enlistment{q->GetCurrentStageID(),q->IsCompleted()}:Enlistment{};
+    };
+    auto legion=oath(0xd517a),rebellion=oath(0xe2d29);
+    bool imperial=imperials&&player->IsInFaction(imperials);
+    bool stormcloak=sons&&player->IsInFaction(sons);
+    int current=allegiance&&(allegiance->value==1||allegiance->value==2)?int(allegiance->value):0;
+    int side=imperials&&sons?civilWarSide(legion,rebellion,imperial,stormcloak,current):0;
+    spdlog::info("CW01A stage {} done {} | CW01B stage {} done {} | factions {} {} | allegiance {} | verified side {}",
+        legion.stage,legion.completed,rebellion.stage,rebellion.completed,imperial,stormcloak,current,side);
+    return side;
 }
 void prepareStories(Player* player,Plan& road,Config& cfg){
     auto& r=cfg.stories;
+    r.side=playerSide(player);
+    r.memoryAtStart=roadMemory;r.facts.day=startDay;
+    r.mainland=travelWorld==60;
     r.sample=simulate?sampleTale:0;
     if(!storiesEnabled||cfg.maxEncounters==0){r.suppressed=true;r.sample=0;return;}
     if(!r.sample&&!r.hasStories())return;
-    r.side=playerSide(player);
-    if(auto ingot=objectFor(iron)){
-        int value=ingot->GetGoldValue();
-        if(value>=0&&value<=1000000)r.ironValue=value;
-    }
-    spdlog::info("road context player side {} | iron value {}",r.side,r.ironValue);
+    sampleTraveller(player,r,road);
+    auto roots=RE::TESForm::LookupByID<RE::TESQuest>(0xc9ba0);
+    r.redUnlocked=roots&&roots->IsCompleted();
+    r.nazeemAlive=nazeemActor()!=nullptr;
+    auto maiq=RE::TESForm::LookupByID<RE::Actor>(0xba0cb);
+    r.maiqAlive=maiq&&!maiq->IsDead()&&!maiq->IsDeleted();
+    spdlog::info("road context side {} | NN01 {} | Nazeem {} | M'aiq {}",r.side,r.redUnlocked,r.nazeemAlive,r.maiqAlive);
     r.speech=int(std::clamp(player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeech),0.f,100.f));
     r.alchemy=int(std::clamp(player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kAlchemy),0.f,100.f));
     if(r.sample){
@@ -167,6 +209,7 @@ void prepareStories(Player* player,Plan& road,Config& cfg){
     tagRoad(road,r);
 }
 bool contactValid(const Arrival& a){
+    if(a.ledger.meeting==Meeting::nazeem)return travelWorld==60&&nearWhiterun(a.target.pos)&&nazeemActor();
     if(!a.ledger.actor)return true;
     auto actor=RE::TESForm::LookupByID<RE::Actor>(a.ledger.actor);
     if(!actor||actor->IsDead()||!active(actor)||worldOf(actor)!=travelWorld)return false;
@@ -174,7 +217,7 @@ bool contactValid(const Arrival& a){
     return distance(position(actor),a.target.pos)<radius;
 }
 void bridgeRoute(Session& s){
-    if(travelWorld!=60)return;
+    if(travelWorld!=60&&s.tales.active!=Tale::rockfall)return;
     planBridge(s,graphFor(travelWorld),[&](Plan& tail){
         if(s.cfg.vanilla)attachVanilla(tail);
         tagRoad(tail,s.cfg.stories);

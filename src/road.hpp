@@ -28,6 +28,14 @@ struct Plan {
     std::vector<Step> steps;
     std::vector<Zone> generated;
     int direction=1;
+    // Extra placements at existing stops are for story choices only. They must
+    // not increase the frequency of random attacks or consume a warning.
+    std::vector<Zone> storyZones;
+    const Zone* battleSite(int id)const{
+        if(auto z=encounter(id))return z;
+        for(auto& z:storyZones)if(z.node==id)return &z;
+        return nullptr;
+    }
     const Zone* encounter(int id)const {
         for(auto& z:generated)if(z.node==id)return &z;
         if(generated.empty())for(auto& z:zones)if(z.node==id)return &z;
@@ -84,19 +92,41 @@ inline std::optional<Plan> plan(Point here,int dest) {
     }
     return p;
 }
-enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll,imperial,stormcloak };
-constexpr std::array<const char*,7> names{"bandit","vampire","cultist","wolf","bear","sabre","troll"};
-// The last two groups can only appear when declaring a hostile allegiance.
-constexpr int minGroup[]={3,2,2,3,1,1,1,2,2},maxGroup[]={5,3,3,5,1,2,1,2,2};
-static_assert(std::size(minGroup)==names.size()+2&&std::size(maxGroup)==std::size(minGroup));
+enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll,imperial,stormcloak,caravanGuard,duelist,mercenary,ghost,thalmor,spider,silver,dawn };
+constexpr std::array<const char*,9> names{"bandit","vampire","cultist","wolf","bear","sabre","troll","imperials","stormcloaks"};
+// Entries after the nine shared pools are story-only. A checkpoint declaration still has two guards.
+constexpr int minGroup[]={3,2,2,3,1,1,1,3,3,3,1,3,1,3,1,3,3},maxGroup[]={5,3,3,5,1,2,1,5,5,3,1,3,1,3,1,3,3};
+static_assert(std::size(minGroup)==names.size()+8&&std::size(maxGroup)==std::size(minGroup));
 constexpr unsigned trollBase(unsigned level){return level>=22?0x23abb:0x23aba;}
 constexpr int typeIndex(Threat t){return static_cast<int>(t);}
 constexpr const char* threatName(Threat t){
-    if(t==Threat::imperial)return "imperials";
-    if(t==Threat::stormcloak)return "stormcloaks";
+    if(t>=Threat::caravanGuard){
+        constexpr const char* labels[]={"caravanGuard","roadDuel","roadEnemy","roadGhost","roadThalmor","roadSpider","roadSilver","roadDawn"};
+        return labels[typeIndex(t)-typeIndex(Threat::caravanGuard)];
+    }
     return names[typeIndex(t)];
 }
 constexpr bool soldiers(Threat t){return t==Threat::imperial||t==Threat::stormcloak;}
+constexpr int raidBounty(Threat t){return t==Threat::caravanGuard?40:0;}
+constexpr unsigned enemyFaction(Threat t){
+    return soldiers(t)?0x74a4f:t>=Threat::caravanGuard?0x1dd0f:0;
+}
+constexpr bool validGroup(Threat t,Battle battle,int count){
+    if(battle==Battle::checkpoint)return soldiers(t)&&count==2;
+    int i=typeIndex(t);
+    return count>=minGroup[i]&&count<=maxGroup[i];
+}
+constexpr Threat armyFor(int owner){return owner==1?Threat::imperial:Threat::stormcloak;}
+constexpr int armySide(Threat t){return t==Threat::imperial?1:t==Threat::stormcloak?2:0;}
+constexpr bool soldierBattleAllowed(Battle battle,int side,int owner,int localOwner){
+    if(owner!=1&&owner!=2)return false;
+    if(battle!=Battle::ordinary&&localOwner!=owner)return false;
+    // Helping a prisoner is an explicit, independent reason to fight.
+    return battle==Battle::pursuit||battle==Battle::exposed||enemies(side,owner);
+}
+inline bool patrolAllowed(Threat t,const JourneyRules& rules){
+    return !soldiers(t)||(rules.mainland&&enemies(rules.side,armySide(t)));
+}
 inline int evasion(float sneak){
     return std::isfinite(sneak)?int(std::lround(std::clamp(sneak,0.f,95.f))):0;
 }
@@ -161,7 +191,7 @@ enum class Action {none,accept,back,stop};
 // The sample only exists in a map-only simulation. No synthetic position is
 // ever used as a world landing or spawn point.
 inline void prepareSample(Plan& route,JourneyRules& r){
-    r.stock.fill(20);
+    r.stock.fill(20);r.stock[gold]=3000;r.facts.skill.fill(50);
     auto mark=[&](double at){
         auto it=std::lower_bound(route.steps.begin(),route.steps.end(),at,
             [](const Step& s,double time){return s.minutes<time;});
@@ -172,7 +202,7 @@ inline void prepareSample(Plan& route,JourneyRules& r){
     auto first=mark(route.total()/3.);
     auto second=mark(route.total()*2./3.);
     for(size_t i=1;i<first;i++)route.steps[i].trigger=0;
-    auto& s=route.steps[first];s.site.owner=1;s.site.camp=true;
+    auto& s=route.steps[first];s.site.owner=1;s.site.camp=true;s.site.crimeFaction=0x267ea;s.site.district=8;s.site.bounty=150;
     route.steps[second].site.shelter=true;
     route.steps[second].walkable=true;
     route.steps[second].site.fork=true;
@@ -197,8 +227,11 @@ struct Session {
     int group=0;
     Threat threat=Threat::bandit;
     std::mt19937 rng;
-    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){tales.ledger.memory=cfg.stories.memory;}
+    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){tales.ledger.memory=cfg.stories.memory;
+        tales.ledger.journal=cfg.stories.memoryAtStart;}
     int roll(int n){return std::uniform_int_distribution<int>(1,n)(rng);}
+    double dayAt(double at)const{return cfg.stories.facts.day+(at+tales.extra(at))/1440.;}
+    bool cooled(int id,double at)const{return ready(id,cfg.stories.tuning,cfg.stories.memoryAtStart,dayAt(at));}
     // An explicit chance rolls once per eligible site. If several pass,
     // pick one uniformly. Only the remaining types share the default chance.
     template<size_t N,class Eligible>
@@ -211,15 +244,35 @@ struct Session {
             else if(roll(100)<=rate)hits[passed++]=i;
         }
         if(passed)return hits[passed==1?0:roll(passed)-1];
-        if(available&&roll(100)<=shared)return pool[available==1?0:roll(available)-1];
-        return -1;
+        if(!available||roll(100)>shared)return -1;
+        if constexpr(N==taleNames.size()||N==names.size()){
+            const auto& r=cfg.stories;
+            int total=0;
+            for(int i=0;i<available;i++){
+                if constexpr(N==taleNames.size())total+=weight(pool[i],r.tuning,r.memoryAtStart,r.facts.day);
+                else{
+                    int id=firstAttack+pool[i];
+                    int w=800>>r.tuning.grades[id];
+                    if(r.tuning.recent&&r.memoryAtStart.last[id]>0&&r.facts.day-r.memoryAtStart.last[id]<7)w/=2;
+                    total+=w;
+                }
+                hits[i]=total;
+            }
+            if(!total)return -1;
+            if(available==1&&total>=800)return pool[0];
+            int draw=roll(available==1?800:total);
+            for(int i=0;i<available;i++)if(draw<=hits[i])return pool[i];
+            return -1;
+        }
+        return pool[available==1?0:roll(available)-1];
     }
     #include "choices.hpp"
     bool chooseThreat(){
         int index=cfg.force==1?0:pickEncounter(cfg.rates,0,cfg.force?100:cfg.chance,[&](int i){
-            return cfg.allowed[i]&&(i!=typeIndex(Threat::cultist)||cfg.cultistChance>=100||roll(100)<=cfg.cultistChance);
+            return (cfg.force||cooled(firstAttack+i,route.steps[last].minutes))&&cfg.allowed[i]&&patrolAllowed(Threat(i),cfg.stories)&&(i!=typeIndex(Threat::cultist)||cfg.cultistChance>=100||roll(100)<=cfg.cultistChance);
         });
         if(index<0)return false;
+        if(!cfg.force&&tales.shortcutFrom>=0&&roll(2)==1)return false;
         if(!cfg.force&&index==0&&route.steps[last].minutes<=tales.companyUntil&&roll(100)<=75)return false;
         threat=Threat(index);
         group=minGroup[index]+roll(1+maxGroup[index]-minGroup[index])-1;
@@ -237,7 +290,7 @@ struct Session {
         if(!std::isfinite(seconds)||seconds<=0)return;
         if(state==Phase::activity){advanceWork(seconds);return;}
         if(state!=Phase::running)return;
-        double advanceBy=route.total()*seconds/cfg.seconds;
+        double advanceBy=route.total()*seconds*tales.speed()/cfg.seconds;
         if(elapsed<tales.companyUntil)advanceBy-=.25*std::min(advanceBy/1.25,tales.companyUntil-elapsed);
         double target=std::min(route.total(),elapsed+advanceBy);
         if(route.total()-target<1e-8)target=route.total();
@@ -255,14 +308,19 @@ struct Session {
                 if(s.minutes>=route.total()/3.&&offer())return;
                 continue;
             }
-            if(s.trigger&&(cfg.force==2||(!cfg.force&&cfg.vanilla&&roll(100)<=cfg.vanillaChance))){
+            if(s.trigger&&(cfg.force==2||(!cfg.force&&cfg.vanilla&&cooled(vanillaEvent,s.minutes)&&roll(100)<=cfg.vanillaChance))){
+                tales.ledger.journal.last[vanillaEvent]=float(dayAt(s.minutes));
                 prompt(s.minutes,true);return;
             }
             if(offer())return;
             if(tales.warning&&route.encounter(s.node)&&!cfg.force){tales.warning=false;continue;}
             if((cfg.bandits||cfg.force==1)&&route.encounter(s.node)&&s.minutes>=5&&route.total()-s.minutes>=5&&
                (!cfg.force||cfg.force==1||cfg.force==s.node)){
-                if(!chooseThreat())continue;
+                int risk=tales.nextRisk;tales.nextRisk=0;
+                if(!chooseThreat()&&(risk<=0||!chooseThreat()))continue;
+                if(risk<0&&roll(2)==1)continue;
+                if(threat==Threat::bandit&&offerFriend())return;
+                tales.ledger.journal.last[firstAttack+typeIndex(threat)]=float(dayAt(s.minutes));
                 prompt(s.minutes,false);return;
             }
         }
@@ -311,9 +369,17 @@ struct Session {
         ticket.threat=threat;
         ticket.target.minutes+=tales.extra(ticket.target.minutes);
         ticket.ledger=tales.ledger;
+        auto& book=ticket.ledger;
+        book.count=encountersSeen;
+        book.delay=int(std::lround(ticket.target.minutes-route.steps[last].minutes));
+        if(ticket.endpoint&&book.journal.has(Parcel)){
+            book.delivered=true;book.journal.drop(Parcel|Contraband);book.delta[gold]+=100;
+        }
+        if(book.journal.has(Family)&&cfg.stories.facts.city&&ticket.endpoint)book.journal.add(KinReady);
+        if(threat==Threat::caravanGuard&&group)book.journal.add(Revenge);
         if(!vanilla)ticket.target.trigger=0;
-        if(group||ticket.ledger.meeting==Meeting::hunter||ticket.ledger.meeting==Meeting::deer){
-            auto z=route.encounter(ticket.target.node);
+        if(group||ticket.ledger.meeting==Meeting::nazeem||ticket.ledger.meeting==Meeting::hunter||ticket.ledger.meeting==Meeting::deer){
+            auto z=route.battleSite(ticket.target.node);
             if(!z)return {};
             std::copy_n(route.direction>0?z->north:z->south,5,ticket.spots);
         }

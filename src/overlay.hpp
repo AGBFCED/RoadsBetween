@@ -26,6 +26,7 @@ struct HudFrame {
     bool awaitingChoice=false;
     double passed,eta,stopExtra;
     int bounty;
+    std::string effects;
     bool pad=false;
     prompts::Layout keys{};
 };
@@ -39,37 +40,41 @@ void clearHud(){
 }
 namespace mapui {
 using Value=RE::GFxValue;
-// Hide only the 2D map movie. The 3D terrain and the SKSE HUD render separately.
-// Keep advancing the movie so the projected marker coordinates remain current.
+// Preserve the WorldMap movie, marker list and player pin. Only the
+// controls/date bar competes with our panel. A missing bar is harmless.
 void suppress(Map* map){
     static RE::GPtr<RE::GFxMovieView> movie;
+    static const char* faded=nullptr;
     static double original=100;
-    static bool faded=false,hidden=false;
+    static prompts::MapPointer pointer;
     auto next=map?map->uiMovie.get():nullptr;
     if(movie.get()!=next){
-        if(movie){
-            Value root;
-            if(faded&&movie->GetVariable(&root,"_root")&&root.IsDisplayObject()){
+        if(movie&&faded){
+            Value bar;
+            if(movie->GetVariable(&bar,faded)&&bar.IsDisplayObject()){
                 Value::DisplayInfo info;
                 info.SetAlpha(original);
-                root.SetDisplayInfo(info);
+                bar.SetDisplayInfo(info);
             }
-            if(hidden)movie->SetVisible(true);
         }
-        movie=nullptr;faded=hidden=false;
+        pointer.restore(movie.get());
+        movie=nullptr;faded=nullptr;
         if(next)movie=map->uiMovie;
     }
     if(!movie)return;
-    Value root;
-    Value::DisplayInfo current;
-    if(!hidden&&movie->GetVariable(&root,"_root")&&root.IsDisplayObject()&&root.GetDisplayInfo(&current)){
+    pointer.suspend(movie.get());
+    for(auto path:{"_root.bottomBar","_root._bottomBar","_root.WorldMap._bottomBar","_root.ButtonPanel"}){
+        if(faded&&std::string_view(faded)!=path)continue;
+        Value bar;
+        Value::DisplayInfo current;
+        if(!movie->GetVariable(&bar,path)||!bar.IsDisplayObject()||!bar.GetDisplayInfo(&current))continue;
         if(current.GetAlpha()==0)return;
         if(!faded)original=current.GetAlpha();
         Value::DisplayInfo invisible;
         invisible.SetAlpha(0);
-        if(root.SetDisplayInfo(invisible)){faded=true;return;}
+        if(bar.SetDisplayInfo(invisible))faded=path;
+        return;
     }
-    if(movie->GetVisible()){movie->SetVisible(false);hidden=true;}
 }
 int targetIndex=-1,playerIndex=-1;
 std::string targetLabel;
@@ -195,7 +200,7 @@ void follow(Map* m,double dt){
         if(!RE::NiCamera::WorldPtToScreenPt3(eye->worldToCam,eye->port,world(pt),x,y,z,1e-5f))return false;
         result={x,1-y};return screen::usable(result);
     };
-    auto q=screen::focus(trip->route,trip->elapsed,trip->cfg.seconds);
+    auto q=screen::focus(trip->route,trip->elapsed,trip->cfg.seconds/trip->tales.speed());
     screen::XY center,east,north;
     if(!sample(q,center)||!sample({q.x+1024,q.y,q.z},east)||!sample({q.x,q.y+1024,q.z},north))return;
     auto shift=screen::pan(center,east,north,dt);
@@ -220,12 +225,22 @@ void project(Map* m,Ref* initial=nullptr,double dt=0){
         next->journey=std::make_shared<HudTrip>(HudTrip{serial,trip->route,trip->cfg,sourceName,destination,startHour,simulate,trip->tales.revision});
         previous.reset();tracking={};
     }else next->journey=previous->journey;
+    if(trip->cfg.stories.tuning.effects){
+        auto& t=trip->tales;
+        auto show=[&](bool yes,const char* key){if(yes)next->effects+="  /  "+tr(key);};
+        show(t.timeSteps()<0,"roadFast");show(t.timeSteps()>0,"roadSlower");
+        show(t.shortcutFrom>=0,"roadTrip");show(t.warning||t.nextRisk<0,"roadGuard");
+        show(t.nextRisk>0,"roadRisk");show(t.wet,"roadWet");show(t.insight,"roadFocus");
+        show(trip->fever(),"roadFever");show(t.campLead,"roadLead");show(t.ledger.journal.has(Haunted|DarkGift),"roadHaunt");
+        show(t.ledger.journal.has(Parcel),"roadMail");show(t.ledger.journal.has(Family),"roadKin");
+        show(t.ledger.journal.has(Forged|Seal),"roadPass");
+    }
     next->passed=trip->elapsed+trip->tales.extra(trip->elapsed);
-    next->eta=trip->route.total()+trip->tales.delay;
+    next->eta=trip->tales.arrival(trip->route.total());
     next->stopExtra=trip->tales.extra(trip->route.steps[trip->last].minutes);
     if(trip->state==Phase::scene){
         next->card=trip->card();
-        next->bounty=trip->tales.active==Tale::checkpoint?trip->route.steps[trip->last].site.bounty:0;
+        next->bounty=trip->tales.active==Tale::checkpoint||trip->tales.active==Tale::bountyMan||trip->tales.active==Tale::bigWrit?trip->localFine():0;
     }
     next->state=trip->state;next->elapsed=trip->elapsed;next->last=trip->last;
     next->vanilla=trip->vanilla;next->threat=trip->threat;next->group=trip->group;
@@ -360,9 +375,6 @@ struct Board {
                 last=p;
             }
         }
-        // Keep the endpoints readable when the stock map icons are hidden.
-        if(screen::visible(projected.front()))dot(pixel(projected.front()),3,muted);
-        if(screen::visible(projected.back()))dot(pixel(projected.back()),5,gold);
         if(screen::visible(now)){
             auto p=pixel(now);
             float r=std::max(6.f,style.radius*1.55f);
@@ -460,13 +472,17 @@ struct Board {
             if(!opt.label)continue;
             auto& name=names[i];auto& cost=costs[i];
             name=tr(opt.label);
-            if(i==prompts::secondary&&card.odds>=0)name+="  "+std::to_string(card.odds)+"%";
-            if(!opt.available)cost=tr("missingItem");
+            if(opt.success>=0){
+                auto key=std::string_view(opt.label)=="pickRoot"?"redSuccess":"success";
+                name+=smf::divider()+tr(key)+" "+percentage(opt.success);
+            }
+            if(!opt.available)cost=tr("roadNeed");
             else{
                 if(opt.amount>0)cost="+"+std::to_string(opt.amount)+" "+tr("coins");
-                if(opt.minutes){
+                if(opt.minutes||opt.saved){
                     if(!cost.empty())cost+="    ";
-                    cost+="+"+std::to_string(opt.minutes)+tr("min")+"    "+timeText(eta+opt.minutes);
+                    if(opt.minutes)cost+="+"+std::to_string(opt.minutes)+tr("min")+"    ";
+                    cost+=timeText(eta+opt.minutes-opt.saved);
                 }
             }
             action.key=std::max(action.key,prompts::keyWidth(s.pad,i));
@@ -527,16 +543,16 @@ struct Board {
         auto from=s.journey->from;
         auto to=s.journey->to;
         if(s.journey->previewOnly)from="["+tr("sim")+"]  "+from;
-        auto detail=timeText(startHour*60+s.passed)+"      "+tr("elapsed")+" "+minutes(s.passed)+"      "+tr("left")+" "+minutes(s.eta-s.passed);
+        auto detail=timeText(startHour*60+s.passed)+"      "+tr("elapsed")+" "+minutes(s.passed)+"      "+tr("left")+" "+minutes(s.eta-s.passed)+s.effects;
         auto buttons=[](std::string yes,std::string no){return std::pair{yes,no};};
         auto hint=buttons(tr("start"),tr("cancel"));
         if(s.state==Phase::choice){
             if(s.vanilla){
                 title=tr("vanillaPrompt");
-                hint=buttons(tr("look"),tr("pass")+"  "+std::to_string(cfg.avoid)+"%");
+                hint=buttons(tr("look"),tr("pass")+smf::divider()+tr("success")+" "+percentage(cfg.avoid*100));
             }else{
                 title=tr("ambush")+"    |    "+threatText(s.threat,s.group);
-                hint=buttons(tr("face"),tr("avoid")+"  "+std::to_string(cfg.avoid)+"%");
+                hint=buttons(tr("face"),tr("avoid")+smf::divider()+tr("success")+" "+percentage(cfg.avoid*100));
             }
             detail=tr("sneak")+" "+std::to_string(cfg.sneak)+"     "+detail;
         }else if(s.state==Phase::stopPrompt){
