@@ -17,7 +17,14 @@ MSVC 14.32 x64 Release, 동적 MSVC 런타임을 사용했다. 별도 C++ 런타
 
 ## 게임 버전별 빌드와 검증
 
-0.16.0은 `RB_AE=OFF`로 build/outvs, `RB_AE=ON`으로 build/outae에 각각 빌드한다. 두 빌드에서 RoadTests를 실행한다. `python tools/pack.py`는 DLL의 버전, 런타임, 주소 파일과 로더 검사를 모두 통과하면 설치 ZIP 두 개와 소스 ZIP을 만든다.
+0.17.0은 `RB_AE=OFF`로 build/outvs, `RB_AE=ON`으로 build/outae에 각각 빌드한다. 두 빌드에서 RoadTests를 실행한다. `python tools/pack.py`는 DLL의 버전, 런타임, 주소 파일과 로더 검사를 모두 통과하면 설치 ZIP 두 개와 소스 ZIP을 만든다.
+
+### 0.17.0 도착 위치 검증
+
+1. `python tests/check_data.py "<Data 경로>\Skyrim.esm"`으로 도시와 DLC 마커의 월드 및 연결 참조를 확인한다. NetworkTests에 Skyrim.esm과 Dragonborn.esm 경로를 순서대로 주면 부두 두 곳과 협곡 입구, 나루터까지 경로를 검사한다.
+2. 게임에서 발견한 도시 대표 마커와 하위 마커를 각각 선택한다. 같은 도시 안에서도 푸른 궁전과 도둑 길드를 선택해 본다. 로그의 `road`와 `landing`을 비교하고 실제 위치와 경과 시간을 확인한다.
+3. 솔스트하임 왕복과 두 요새 이동에서 마지막 지도 위치와 실제 도착 위치를 대조한다. 출발 부두에 서서 왕복도 시험한다. 완주한 세션마다 `move once`와 `arrived`가 한 번씩 기록되는지 확인한다.
+4. 중도 정차, 전투, 취소, 모의 여행에서 최종 도착점으로 이동하지 않는지 확인한다.
 
 - 1.5.97은 SKSE64 2.0.20과 SE용 주소 파일을 사용한다.
 - Steam 1.6.1170은 [SKSE64 2.2.6](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64_common/skse_version.h)과 AE용 주소 파일을 사용한다. SKSEPlugin_Version에서 이 런타임만 선언하고 1.6.629 이후 구조를 사용한다고 표시한다. [로더의 판정 기준](https://github.com/ianpatt/skse64/blob/v2.2.6/skse64/PluginManager.cpp)에 따라 Load에서도 게임과 SKSE 버전을 확인한다.

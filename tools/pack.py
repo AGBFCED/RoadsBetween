@@ -2,7 +2,7 @@ from pathlib import Path
 import ctypes as c
 import argparse, re, struct, zipfile
 
-VERSION="0.16.0"
+VERSION="0.17.0"
 TARGETS={
     "1.5.97":(0x01050610,0x02000140,"version-1-5-97-0.bin"),
     "1.6.1170":(0x01064920,0x02020060,"versionlib-1-6-1170-0.bin"),
@@ -33,7 +33,7 @@ def smoke(dll,game):
         expected=(r,s,editor)==(runtime,skse,0)
         query=Query(s,r,0,editor)
         assert q(c.byref(query),c.byref(info))==expected,(game,r,s,editor)
-        assert info.name==b'RoadsBetween' and info.release==22
+        assert info.name==b'RoadsBetween' and info.release==23
         # Stop before SKSE::Init. Never initialise the engine with a fake interface.
         if not expected:
             assert not load(c.byref(query))
@@ -41,7 +41,7 @@ def smoke(dll,game):
     if game=="1.6.1170":
         # SKSE 2.2.6 checks the data export even if Query is never called.
         metadata=bytes((c.c_ubyte*0x350).in_dll(api,"SKSEPlugin_Version"))
-        assert struct.unpack_from("<II",metadata)==(1,0x00100000)
+        assert struct.unpack_from("<II",metadata)==(1,0x00110000)
         assert metadata[8:264].split(b"\0")[0]==b"RoadsBetween"
         assert struct.unpack_from("<II",metadata,0x304)==(0,4)
         assert struct.unpack_from("<16I",metadata,0x30c)==(runtime,)+(0,)*15

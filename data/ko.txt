@@ -58,7 +58,6 @@ noAnchor=지원하는 외부 도착 지점이 없습니다.
 otherWorld=서로 다른 월드 사이의 이동은 지원하지 않습니다.
 near=이미 목적지 근처입니다.
 noPath=연결되는 길을 찾지 못했습니다.
-gate=성문 밖
 noEvent=이 경로에는 강제할 사건 지점이 없습니다.
 blockFallback=경로를 만들 수 없을 때 기본 빠른 이동 차단
 blockedFallback=빠른 이동 차단

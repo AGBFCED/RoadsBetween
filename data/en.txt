@@ -58,7 +58,6 @@ noAnchor=No supported exterior landing.
 otherWorld=Cross-world travel is not supported.
 near=Already at destination.
 noPath=No connected path found.
-gate=Outside gate
 noEvent=No matching site on this route.
 blockFallback=Block vanilla fast travel when no route is available
 blockedFallback=Fast travel blocked

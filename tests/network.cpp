@@ -32,6 +32,19 @@ bool coverage(const Network& graph,const char* file){
 int main(int argc,char** argv){
     if(argc<2)return 2;
     Network graph;
+    auto checkAccess=[](const Network& nav,Point from,Point via,const char* label){
+        auto path=nav.route(from,via);
+        std::cout<<"access "<<label<<" "<<(path?path->total():-1)<<" min\n";
+        return path&&distance(path->steps.back().pos,via)<1;
+    };
+    auto checkMainland=[&](){
+        return checkAccess(graph,road[river],{141332,33717,-13993},"Windhelm docks")&&
+               checkAccess(graph,road[river],{200505,-107812,7674},"Dayspring Canyon")&&
+               checkAccess(graph,road[river],{-150720,121941,-13948},"Icewater Jetty");
+    };
+    auto checkIsland=[&](const Network& nav){
+        return checkAccess(nav,{26318,53732,2357},{28933,33531,311},"Raven Rock docks");
+    };
     if(std::string(argv[1])=="--profile"){
         Catalog db;
         db.dragonborn=0x04000800;
@@ -52,6 +65,20 @@ int main(int argc,char** argv){
         CHECK(db.events.size()>=136&&db.worldOf(0xdb889)==60&&db.worldOf(0x1e614)==60);
         auto ignored=graph.load(db,60);
         std::cout<<"mainland "<<graph.size()<<" skipped "<<ignored<<"\n";
+        for(unsigned ref:{0xe732cu,0xe732du,0xe732eu,0xe7330u,0xe7396u,
+                          0x04018fe2u,0x04016fe4u,0x020110b5u,0x02008e42u,0x0200ba4eu})
+            CHECK(db.worldOf(ref)==60);
+        CHECK(db.worldOf(0x04018fe1)==db.dragonborn&&db.worldOf(0x02013f22)==0x02001db8);
+        CHECK(db.worldOf(0xc44ac)==0x37edf&&db.worldOf(0x105f3b)==0x16bb4);
+        Network city;
+        city.load(db,0x37edf);
+        CHECK(checkAccess(city,{-64943,104648,-8426},{-52370,101514,-8608},"Blue Palace"));
+        city=Network{};
+        city.load(db,0x16bb4);
+        CHECK(checkAccess(city,{174292,-92644,11128},{176844,-98187,11140},"Thieves Guild"));
+        Network coast;coast.load(db,db.dragonborn);
+        bool connected=checkMainland()&&checkIsland(coast);
+        CHECK(connected);
         std::vector<Trigger> events;
         for(auto& [id,e]:db.events)if(e.world==60)events.push_back({id,e.pos});
         int total=0;
@@ -152,6 +179,7 @@ int main(int argc,char** argv){
     auto elapsed=[&](){return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();};
     graph.load(argv[1],60);
     std::cout<<graph.size()<<" mainland triangles in "<<elapsed()<<"s\n";
+    CHECK(checkMainland());
     Point cities[]={road[river],road[gate],{-66471,103993,-8497},{174304,-91242,11090},{135001,34101,-12575},{-172538,5623,-3456},{109208,102864,-9013},{-38640,66734,-13244}};
     int generated=0;
     for(int i=0;i<8;i++){
@@ -182,6 +210,7 @@ int main(int argc,char** argv){
     if(argc>2){
         Network island;island.load(argv[2],0x02000800);
         std::cout<<"Solstheim triangles "<<island.size()<<"\n";
+        CHECK(checkIsland(island));
         if(argc>3)CHECK(coverage(island,"build/Dragonborn.points"));
     }
 }

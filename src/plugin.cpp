@@ -2,6 +2,7 @@
 #include <SKSE/SKSE.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include "network.hpp"
+#include "passages.hpp"
 #include "detour.hpp"
 #include "projection.hpp"
 #include "style.hpp"
@@ -230,6 +231,7 @@ void animate(Map* m,float dt,std::uint32_t t){
                (ticket->target.trigger?tr("vanilla"):(ticket->count?threatText(ticket->threat,ticket->count):tr(ticket->ledger.meeting==Meeting::nazeem?"duelStart":"arrive")));
             RE::DebugNotification(result.c_str());
         }else if(recheck(.5) && clockAvailable()){
+            passage.finish(*ticket);
             pending.emplace(*ticket);hideMap();
         }else tell("blocked");
     }
@@ -380,7 +382,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
     SKSE::PluginVersionData info{};
     info.PluginName("RoadsBetween");
     info.AuthorName("AGBFCED");
-    info.PluginVersion({0,16,0,0});
+    info.PluginVersion({0,17,0,0});
     info.CompatibleVersions({gameVersion});
     info.UsesStructsPost629();
     info.MinimumRequiredXSEVersion(loaderVersion);
@@ -389,7 +391,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
 #endif
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
     if(!info)return false;
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=22;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=23;
     return compatible(skse);
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* skse){
@@ -447,7 +449,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.16.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.17.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

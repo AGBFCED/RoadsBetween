@@ -4,28 +4,30 @@ unsigned worldOf(Ref* ref){
     if(w)return w->GetFormID();
     return ref?catalog.worldOf(ref->GetFormID()):0;
 }
-unsigned gateFor(unsigned id){
-    switch(id){
-        case 0x1A26F:return 0xE732C;
-        case 0x1691D:return 0xE732D;
-        case 0x16BB4:return 0xE732E;
-        case 0x37EDF:return 0xE7330;
-        case 0x16D71:return 0xE7396;
-        default:return 0;
-    }
+Passage passage;
+Portals portals(){
+    auto data=RE::TESDataHandler::GetSingleton();
+    auto dawn=data?prefixOf(data->LookupModByName("Dawnguard.esm")):~0u;
+    return {solstheim&0xff000000,dawn==~0u?0:dawn};
 }
 Ref* lookup(unsigned id){return RE::TESForm::LookupByID<Ref>(id);}
 bool active(Ref* ref){
     return ref&&!ref->IsDisabled()&&!ref->IsDeleted()&&worldOf(ref);
 }
-Ref* resolveArrival(Ref* marker){
-    unsigned w=worldOf(marker);
-    if(auto id=gateFor(w))return lookup(id);
-    if(!w)return nullptr;
-    auto landing=marker->GetLinkedRef(nullptr);
-    if(active(landing)&&landing->GetBaseObject()&&landing->GetBaseObject()->GetFormID()==0x34&&worldOf(landing)==w)
-        return landing;
-    return marker;
+bool heading(Ref* r,unsigned worldID){
+    return active(r)&&worldOf(r)==worldID&&r->GetBaseObject()&&r->GetBaseObject()->GetFormID()==0x34;
+}
+Ref* resolveArrival(Ref* marker,const Passage& access){
+    if(!active(marker))return nullptr;
+    auto linked=marker->GetLinkedRef(nullptr);
+    if(heading(linked,access.landingWorld))return linked;
+    if(access.landing){
+        auto fallback=lookup(access.landing);
+        return heading(fallback,access.landingWorld)?fallback:nullptr;
+    }
+    // Windhelm and Solitude have no linked heading. Their own markers
+    // already stand inside the city. Never land at an unlinked sea icon.
+    return worldOf(marker)==access.landingWorld?marker:nullptr;
 }
 unsigned routeParent(unsigned id){
     auto w=RE::TESForm::LookupByID<RE::TESWorldSpace>(id);
@@ -50,8 +52,11 @@ bool discovered(Ref* ref){
 bool recheck(double tolerance) {
     auto p=Player::GetSingleton();
     auto cal=RE::Calendar::GetSingleton();
+    auto marker=lookup(destID);
+    auto anchor=resolveArrival(marker,passage);
     return eligible(p)&&worldOf(p)==originWorld&&distance(position(p),origin)<100&&
-        discovered(lookup(destID))&&active(lookup(anchorID))&&worldOf(lookup(anchorID))==arrivalWorld&&
+        discovered(marker)&&anchor&&anchor->GetFormID()==anchorID&&distance(position(anchor),passage.destination)<80&&
+        (!passage.via||active(lookup(passage.via)))&&
         cal&&cal->timeScale&&cal->GetTimescale()>0&&
         std::abs(cal->GetDaysPassed()-startDay)*1440<tolerance;
 }
@@ -142,27 +147,36 @@ bool beginRoute(Ref* marker){
     if(!cal||!cal->gameDaysPassed||!cal->gameHour||!cal->timeScale||cal->GetTimescale()<=0)return reject("badClock");
     if(!simulate&&!clockReady)return reject("badClock");
     originWorld=worldOf(p);origin=position(p);destID=marker->GetFormID();
-    auto anchor=resolveArrival(marker);
-    if(!active(anchor))return reject("noAnchor");
-    arrivalWorld=worldOf(anchor);anchorID=anchor->GetFormID();
-    auto city=gateFor(originWorld);
-    auto start=city?lookup(city):static_cast<Ref*>(p);
-    if(!start||!worldOf(start))return reject("otherWorld");
-    auto startWorld=worldOf(start);
-    travelWorld=startWorld==arrivalWorld?startWorld:routeParent(startWorld);
-    if(travelWorld!=arrivalWorld&&travelWorld!=routeParent(arrivalWorld))return reject("otherWorld");
-    auto from=position(start),to=position(anchor);
-    spdlog::info("world {:X} from {:.0f},{:.0f},{:.0f} to {:X} anchor {:X} {:.0f},{:.0f},{:.0f}",
-        travelWorld,from.x,from.y,from.z,destID,anchorID,to.x,to.y,to.z);
-    if(distance(from,to)<160)return reject("near");
-    auto route=graphFor(travelWorld).route(from,to);
+    auto markerWorld=worldOf(marker);
+    if(!markerWorld)return reject("noAnchor");
+    passage=portals().select(originWorld,markerWorld,destID);
+    auto anchor=resolveArrival(marker,passage);
+    if(!anchor)return reject("noAnchor");
+    arrivalWorld=worldOf(anchor);anchorID=anchor->GetFormID();passage.destination=position(anchor);
+    auto start=passage.start?lookup(passage.start):static_cast<Ref*>(p);
+    auto end=passage.via?lookup(passage.via):anchor;
+    if(!active(start)||!active(end))return reject("noAnchor");
+    auto startWorld=worldOf(start),endWorld=worldOf(end);
+    travelWorld=startWorld==endWorld?startWorld:routeParent(startWorld);
+    if((passage.roadWorld&&travelWorld!=passage.roadWorld)||
+       (travelWorld!=endWorld&&travelWorld!=routeParent(endWorld)))return reject("otherWorld");
+    auto from=position(start),to=position(end);
+    spdlog::info("road {:X} from {:.0f},{:.0f},{:.0f} to {:X} {:.0f},{:.0f},{:.0f} | marker {:X} landing {:X} in {:X} {:.0f},{:.0f},{:.0f}",
+        travelWorld,from.x,from.y,from.z,end->GetFormID(),to.x,to.y,to.z,destID,anchorID,arrivalWorld,
+        passage.destination.x,passage.destination.y,passage.destination.z);
+    std::optional<Plan> route;
+    if(distance(from,to)<160){
+        // At the gate or already on the pier: keep the preview and permission checks.
+        if(!passage.via||(!passage.crossing&&originWorld==arrivalWorld))return reject("near");
+        route.emplace();
+        route->steps={{from,0,-1},{to,1,-2}};
+    }else route=graphFor(travelWorld).route(from,to);
     if(!route&&travelWorld==60&&destID==cityID&&distance(to,road[gate])<80)
         route=plan(from,gate);
     if(!route)return reject("noPath");
     auto ex=marker->extraList.GetByType<RE::ExtraMapMarker>();
     auto name=ex&&ex->mapData?ex->mapData->locationName.GetFullName():nullptr;
     destination=name&&*name?name:std::format("{:06X}",destID);
-    if(gateFor(worldOf(marker)))destination+=" ("+tr("gate")+")";
     sourceName=tr("here");
     if(auto loc=p->GetCurrentLocation())if(auto n=loc->GetFullName();n&&*n)sourceName=n;
     if(!english){

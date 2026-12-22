@@ -92,3 +92,37 @@ if dlc.exists():
             guards.remove(i&0xffffff)
     assert not guards
 print("PASS expansion supplies, shrine durations, factions, enemy lists and optional Dawnguard forms")
+
+# Files here use master-local IDs. Runtime tests use different load orders.
+def verify_landings(master,links,extra):
+    path=Path(sys.argv[1]).with_name(master+'.esm')
+    if not path.exists():return
+    sys.argv[1]=str(path)
+    expected=dict(extra)
+    for marker,(origin,landing,destination) in links.items():
+        expected[marker]=(origin,0x10)
+        if landing:expected[landing]=(destination,0x34)
+    for _,i,d,w,_ in records('WRLD REFR'):
+        if i not in expected:continue
+        world,base=expected.pop(i)
+        assert w==world and int.from_bytes(val(d,b'NAME'),'little')==base,hex(i)
+        if i in links:
+            assert b'XMRK' in d
+            linked=[s.unpack('<II',v)[1] for v in d.get(b'XLKR',[]) if len(v)==8 and not any(v[:4])]
+            assert linked==([links[i][1]] if links[i][1] else []),(hex(i),linked)
+    assert not expected,expected
+    print("PASS road and landing records",master,len(links),"markers")
+cities={}
+for world,main,heading,keep in [(0x1a26f,0x162ce,0xc07ef,0xc44ad),(0x1691d,0x38436,0,0xc44b3),
+                               (0x16bb4,0x1c390,0xc07d2,0xc44b1),(0x37edf,0x4d0f4,0,0xc44ab),
+                               (0x16d71,0x1c38a,0x47015,0xc44af)]:
+    cities[main]=(world,heading,world)
+    cities[keep]=(world,keep+1,world)
+cities[0x105f3a]=(0x16bb4,0x105f3b,0x16bb4)
+verify_landings('Skyrim',cities,{i:(60,0x34) for i in (0xe732c,0xe732d,0xe732e,0xe7330,0xe7396)})
+verify_landings('Dragonborn',{0x2016fe7:(60,0x2018fe1,0x2000800),0x2016fe6:(0x2000800,0x2016fe4,60)},
+                {0x2018fe2:(60,0x34)})
+verify_landings('Dawnguard',{0x2013f21:(0x2001db8,0x2013f22,0x2001db8),
+                             0x200fc6c:(0x2001db8,0x200d915,0x2001db8),
+                             0x200ba4d:(60,0x200ba4e,60),0x2008e41:(60,0x2008e42,60)},
+                {0x20110b5:(60,0x31897)})

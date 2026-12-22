@@ -319,7 +319,7 @@ void __stdcall settingsPage(){
     std::unique_lock lock(guard,std::try_to_lock);
     if(!lock)return;
     using namespace smf;
-    label(tr("road")+"   /   0.16.0");
+    label(tr("road")+"   /   0.17.0");
     if(isTravelling()){label(tr("busy"));return;}
     render();
     separator();

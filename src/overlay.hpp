@@ -259,6 +259,8 @@ void project(Map* m,Ref* initial=nullptr,double dt=0){
         mapui::targetIndex=mapui::playerIndex=-1;mapui::lastSource=-1;
     }
     auto pins=mapui::read(m,initial!=nullptr);
+    // The ship icons are offshore. Align to the pier/canyon, never to the remote pin.
+    if(passage.crossing)pins.end.reset();
     auto& path=trip->route;
     if(auto camera=mapui::findCamera(m->camera.cameraRoot.get())){
         projected.reserve(path.steps.size());

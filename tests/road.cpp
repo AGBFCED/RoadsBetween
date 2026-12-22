@@ -1,4 +1,5 @@
 #include "road.hpp"
+#include "passages.hpp"
 #include "projection.hpp"
 #include "style.hpp"
 #include "prompts.hpp"
@@ -336,7 +337,50 @@ void eventTest(){
     std::printf("PASS one-trip shortcut, weighted stories (%d/10000), attacks (%d/10000), bounty and option odds\n",visits,ambushes);
 }
 #include "adventures.hpp"
+void passageTest(){
+    Portals portals{0x07000000,0x03000000};
+    unsigned worlds[]={0x1a26f,0x1691d,0x16bb4,0x37edf,0x16d71};
+    unsigned markers[]={0x162ce,0x38436,0x1c390,0x4d0f4,0x1c38a};
+    unsigned gates[]={0xe732c,0xe732d,0xe732e,0xe7330,0xe7396};
+    for(int i=0;i<5;i++){
+        auto p=portals.select(60,worlds[i],markers[i]);
+        CHECK(p.via==gates[i]&&p.landingWorld==worlds[i]&&p.roadWorld==60);
+        CHECK(portals.select(worlds[i],60,0x162a4).start==gates[i]);
+    }
+    auto palace=portals.select(0x1a26f,0x37edf,0xc44ab);
+    CHECK(palace.start==0xe732c&&palace.via==0xe7330&&palace.landing==0xc44ac);
+    auto guild=portals.select(0x16bb4,0x16bb4,0x105f3a);
+    CHECK(!guild.start&&!guild.via&&guild.landing==0x105f3b);
+    auto mod=portals.select(60,0x37edf,0x141432f3);
+    CHECK(mod.via==0xe7330&&!mod.landing&&mod.landingWorld==0x37edf);
+    auto boat=portals.select(0x1691d,60,0x07016fe7);
+    CHECK(boat.start==0xe732d&&boat.via==0x07018fe2&&boat.landing==0x07018fe1);
+    CHECK(boat.roadWorld==60&&boat.landingWorld==0x07000800&&boat.crossing);
+    auto back=portals.select(0x07000800,0x07000800,0x07016fe6);
+    CHECK(back.via==0x07018fe1&&back.landing==0x07016fe4&&back.roadWorld==boat.landingWorld&&back.landingWorld==60);
+    CHECK(!portals.select(60,60,0x04016fe7).via&&!Portals{}.select(60,60,0x16fe7).via);
+    auto fort=portals.select(60,0x03001db8,0x03013f21);
+    CHECK(fort.via==0x030110b5&&fort.landing==0x03013f22&&fort.landingWorld==0x03001db8);
+    auto castle=portals.select(fort.landingWorld,60,0x0300ba4d);
+    CHECK(castle.start==fort.via&&castle.via==0x03008e42&&castle.landing==0x0300ba4e);
+    CHECK(!portals.select(60,60,0x03008e41).via);
+    boat.destination={28933,33531,311};
+    auto trip=begin({0,0,0,6});trip.advance(12);
+    auto done=finish(trip);boat.finish(done);
+    CHECK(done.endpoint&&distance(done.target.pos,boat.destination)==0&&done.target.minutes==150);
+    CHECK(distance(trip.route.steps.back().pos,road[gate])==0);
+    auto interrupted=begin({0,0,17,6});interrupted.advance(12);
+    interrupted.act(Action::accept);
+    auto fight=finish(interrupted);boat.finish(fight);
+    CHECK(!fight.endpoint&&distance(fight.target.pos,road[17])==0&&fight.count>=3);
+    auto halted=begin({0,0,0,6});halted.advance(3);
+    halted.act(Action::stop);halted.act(Action::accept);
+    auto stop=finish(halted);boat.finish(stop);
+    CHECK(!stop.endpoint&&distance(stop.target.pos,road[17])==0);
+    std::puts("PASS city gates, sub-markers, ship both ways, Dawnguard, Volkihar, stop and battle");
+}
 int main(){
+    passageTest();
     combatTest();
     eventTest();
     using namespace rb::runtime;
