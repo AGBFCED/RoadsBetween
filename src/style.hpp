@@ -10,7 +10,10 @@
 namespace rb {
 struct TravelStyle {
     float scale=1,width=700,dx=0,title=21,text=16,hint=15,line=3,radius=6;
-    bool times=true,hints=true,stops=true,png=true;
+    int skyScale=75;
+    static constexpr int artMin=50,artMax=225;
+    int artScale=100;
+    bool pictures=true,sky=true,times=true,hints=true,stops=true,png=true;
     unsigned accent=0xff81c6eb,cream=0xffe9f6fa,muted=0xffcfc9c0,bg=0xe31f1910;
     unsigned panelTint=0xffffff,iconTint=0xffffffff;
     float panelTop(float height,float panel,float unit) const{
@@ -39,7 +42,9 @@ struct TravelStyle {
         std::map<std::string,std::string> changes{
             {"Accent",hex(accent)},{"Text",hex(cream)},{"Muted",hex(muted)},{"Background",hex(bg)},
             {"PanelTint",hex(panelTint)},{"IconTint",hex(iconTint)},{"Opacity",std::to_string(opacity())},
-            {"UsePNG",std::to_string(png)},{"ShowTime",std::to_string(times)},
+            {"UsePNG",std::to_string(png)},{"ShowTime",std::to_string(times)},{"ShowSky",std::to_string(sky)},
+            {"SkyScale",std::to_string(skyScale)},{"ShowArt",std::to_string(pictures)},
+            {"ArtScale",std::to_string(artScale)},
             {"ShowStops",std::to_string(stops)},{"ShowHints",std::to_string(hints)}};
         std::ostringstream out;
         std::string row;
@@ -89,11 +94,15 @@ struct TravelStyle {
             return 0xff000000u|(v>>16)|(v&0xff00)|((v&255)<<16);
         };
         png=numeric("UsePNG",1,0,1);
+        pictures=numeric("ShowArt",1,0,1);
+        artScale=numeric("ArtScale",100,artMin,artMax);
         scale=numeric("Scale",100,60,160)*.01f;
         width=float(numeric("Width",700,420,1060));
         dx=float(numeric("OffsetX",0,-960,960));
         title=float(numeric("TitleSize",21,14,26));text=float(numeric("TextSize",16,12,19));
         hint=float(numeric("HintSize",15,12,19));
+        sky=numeric("ShowSky",1,0,1);
+        skyScale=numeric("SkyScale",75,60,100);
         times=numeric("ShowTime",1,0,1);hints=numeric("ShowHints",1,0,1);stops=numeric("ShowStops",1,0,1);
         line=float(numeric("LineWidth",3,1,7));radius=float(numeric("MarkerSize",6,3,12));
         accent=color("Accent",accent);cream=color("Text",cream);muted=color("Muted",muted);

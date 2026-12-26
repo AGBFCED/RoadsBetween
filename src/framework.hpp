@@ -120,6 +120,7 @@ void saveSettings(){
         for(size_t i=0;i<rb::names.size();i++)out<<rb::names[i]<<"="<<settings.allowed[i]<<"\n";
         out<<"RoadStories="<<storiesEnabled<<"\nStoryChance="<<settings.stories.chance<<"\n";
         auto& pref=settings.stories.tuning;
+        out<<"LessonXP="<<pref.lessonXP<<"\nLessonRate="<<pref.lessonRate<<"\n";
         out<<"Recent="<<pref.recent<<"\nFollowUps="<<pref.chains<<"\nSummary="<<pref.summary<<"\nEffects="<<pref.effects<<"\n";
         for(int i=0;i<4;i++)out<<weightKeys[i]<<"="<<pref.weights[i]<<"\n";
         for(int i=1;i<historySize;i++)out<<"Hours_"<<historyName(i)<<"="<<pref.hours[i]<<"\nGrade_"<<historyName(i)<<"="<<pref.grades[i]<<"\n";
@@ -197,7 +198,7 @@ void encounterTab(){
     range("maxEncounters",settings.maxEncounters,0,10,"%d");
     settings.maxEncounters=std::clamp(settings.maxEncounters,0,10);
     label(tr("maxHint"));
-    if(!settings.maxEncounters){forceNext=forceVanilla=false;return;}
+    if(!settings.maxEncounters)forceNext=forceVanilla=false;
     if(settings.maxEncounters>1){
         range("gapMinutes",settings.gapMinutes,0,120,"%d min");
         settings.gapMinutes=std::clamp(settings.gapMinutes,0,120);
@@ -237,6 +238,13 @@ void encounterTab(){
         range("maiqDanger",settings.stories.maiqDanger,0,100,"%d%%");
         settings.stories.maiqDanger=std::clamp(settings.stories.maiqDanger,0,100);
         auto& pref=settings.stories.tuning;
+        separator();
+        checkbox(tr("lessonXp").c_str(),&pref.lessonXP);
+        if(pref.lessonXP){
+            range("lessonRate",pref.lessonRate,0,200,"%d%%");
+            pref.lessonRate=std::clamp(pref.lessonRate,0,200);
+            label(tr("lessonHint"));
+        }
         separator();label(tr("roadCategory"));
         for(int i=0;i<4;i++){
             range(weightLabels[i],pref.weights[i],0,200,"%d%%");
@@ -245,6 +253,7 @@ void encounterTab(){
         checkbox(tr("roadRecent").c_str(),&pref.recent);
         checkbox(tr("roadChains").c_str(),&pref.chains);
         label(tr("storyControls"));
+        label(tr("followHint"));
     }
     {
         auto& pref=settings.stories.tuning;
@@ -254,7 +263,7 @@ void encounterTab(){
         if(button(tr("roadPrev").c_str(),{}))storySelection=storySelection==1?vanillaEvent:storySelection-1;
         if(sameLine)sameLine(0,-1);
         if(button(tr("roadNext").c_str(),{}))storySelection=storySelection==vanillaEvent?1:storySelection+1;
-        int i=storySelection;
+        int i=menuIndex(storySelection);
         auto key=historyName(i);
         if(i<firstAttack){
             rateRow(key,settings.stories.allow[i],settings.stories.rates[i],settings.stories.chance);
@@ -280,9 +289,25 @@ void interfaceTab(){
         return false;
     };
     toggle("showTime",style.times);
+    toggle("showSky",style.sky);
+    if(style.sky){
+        int size=style.skyScale;
+        range("skyScale",size,60,100,"%d%%");
+        size=std::clamp(size,60,100);
+        if(size!=style.skyScale){style.skyScale=size;styleDirty=true;}
+    }
     toggle("showHints",style.hints);
     toggle("showStops",style.stops);
     if(toggle("usePNG",style.png))refreshTextures=true;
+    if(style.png&&toggle("showArt",style.pictures))refreshTextures=true;
+    if(style.png&&style.pictures){
+        int size=style.artScale;
+        range("artScale",size,TravelStyle::artMin,TravelStyle::artMax,"%d%%");
+        size=std::clamp(size,TravelStyle::artMin,TravelStyle::artMax);
+        if(size!=style.artScale){style.artScale=size;styleDirty=true;}
+        if(button(tr("artNative").c_str(),{})){style.artScale=100;styleDirty=true;}
+        if(style.artScale>100)label(tr("artEnlarged"));
+    }
     separator();
     label(tr("rgb"));
     auto edit=[](const char* key,unsigned& value){
@@ -319,7 +344,7 @@ void __stdcall settingsPage(){
     std::unique_lock lock(guard,std::try_to_lock);
     if(!lock)return;
     using namespace smf;
-    label(tr("road")+"   /   0.17.0");
+    label(tr("road")+"   /   0.19.0");
     if(isTravelling()){label(tr("busy"));return;}
     render();
     separator();

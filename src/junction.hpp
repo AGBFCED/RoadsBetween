@@ -3,18 +3,6 @@ int localFine()const{
     auto& s=route.steps[last].site;
     return std::max(0,s.bounty+(s.district>=0&&s.district<10?tales.ledger.fine[s.district]:0));
 }
-bool offerFriend(){
-    const auto& r=cfg.stories;
-    int n=numberOf(Tale::oldFriend);
-    if(cfg.force||r.suppressed||!r.allow[n]||!r.memoryAtStart.has(Ally)||!tales.ledger.journal.has(Ally)||
-       !ready(n,r.tuning,r.memoryAtStart,r.facts.day+elapsed/1440.))return false;
-    int chance=r.rates[n]<0?(r.chance?std::min(100,weight(n,r.tuning,r.memoryAtStart,r.facts.day)/8):0):r.rates[n];
-    if(!chance||roll(100)>chance)return false;
-    group=0;prompt(route.steps[last].minutes,false);state=Phase::scene;
-    tales.active=Tale::oldFriend;tales.seen[n]=true;tales.beat=Beat::opening;
-    markStory(n);
-    return true;
-}
 void markStory(int n){
     auto& r=cfg.stories;
     tales.ledger.journal.last[n]=float(std::max(.00001,r.facts.day+(elapsed+tales.extra(elapsed))/1440.));
@@ -39,6 +27,8 @@ Card adventureCard()const{
         auto& p=entry.picks[i];
         Option opt{p.label,p.minutes};
         if(!p.label)return opt;
+        if(tales.active==Tale::shadeHunt&&i==2&&!showcase&&
+           (last+1==route.steps.size()||!route.battleSite(route.steps[last].node)))return Option{};
         opt.available=canChoose(p.yes)&&canChoose(p.no);
         if(p.skill!=Check::none)opt.success=100*std::clamp(cfg.stories.facts.skill[int(p.skill)]+20-(fever()?10:0),5,95);
         else if(p.fixed>=0)opt.success=p.fixed*100;
@@ -80,12 +70,16 @@ void adventureSelect(Action a,const Option& pick){
         t.chosen=k+(t.beat==Beat::more?2:0);
     }
     auto& p=entry.picks[t.chosen];
+    if(entry.gate==Gate::lesson&&!pick.minutes){
+        t.outcome=nullptr;t.message=nullptr;t.active=Tale::none;state=Phase::running;bypass.reset();return;
+    }
     t.outcome=pick.success<0||roll(10000)<=pick.success?&p.yes:&p.no;
     int minutes=pick.minutes;
     auto forecast=t;
     forecast.applyPace(*t.outcome,elapsed);
     double eta=forecast.arrival(route.total())+pick.minutes;
     for(auto e:t.outcome->ops){
+        if(e.op==Change::delayBy){minutes+=e.amount;eta+=e.amount;}
         if(e.op==Change::slow){minutes+=25;eta+=25;}
         if(e.op==Change::reroute)eta=forecast.arrival(bypass->total());
     }
@@ -104,7 +98,7 @@ void adventureResolve(){
     int district=site.district;
     auto addFine=[&](int sum){if(district>=0&&district<10)b.fine[district]+=sum;};
     auto fight=[&](Threat kind){threat=kind;int i=typeIndex(kind);group=minGroup[i]+roll(maxGroup[i]-minGroup[i]+1)-1;state=Phase::ready;};
-    if(pick.skill!=Check::none&&t.outcome==&pick.yes)b.training[int(pick.skill)]+=t.insight?2:1;
+    if(numberOf(t.active)<firstLesson&&pick.skill!=Check::none&&t.outcome==&pick.yes)b.training[int(pick.skill)]+=t.insight?2:1;
     t.delay+=pick.minutes;
     t.applyPace(*t.outcome,elapsed);
     t.message=t.outcome->text;t.beat=Beat::receipt;
@@ -115,16 +109,23 @@ void adventureResolve(){
     for(auto e:t.outcome->ops){
         using enum Change;
         switch(e.op){
+        case delayBy:t.delay+=e.amount;break;
+        case fireSpirit:fight(Threat::flame);break;
+        case practice:
+            if(!showcase&&cfg.stories.tuning.lessonXP)b.earnedBasis[e.item]+=e.amount*cfg.stories.tuning.lessonRate;
+            break;
         case item:b.delta[e.item]+=e.amount;break;
-        case escort:b.delta[gold]+=49+roll(51);j.add(Ally);break;
+        case escort:j.add(Ally);t.shiftLimit(-1);break;
+        case quiet:t.shiftLimit(-1);break;
+        case lively:t.shiftLimit(1);break;
         case loot:{
             constexpr Supply pool[]={bread,healing,soul,ingot};
             auto v=pool[roll(4)-1];b.delta[v]+=v==soul?1:2;break;
         }
         case stone:if(!j.has(Haunted|DarkGift))j.add(Stone);break;
         case bandits:fight(Threat::bandit);break;
-        case stolen:b.delta[gold]+=35;break;
-        case purse:j.purse=29+roll(121);b.delta[gold]+=j.purse;break;
+        case stolen:t.shiftLimit(-1);break;
+        case purse:j.purse=(29+roll(121))/2;b.delta[gold]+=j.purse;break;
         case charity:b.charity=true;break;
         case arkay:b.blessing=0xfb994;break;
         case gem:++b.delta[soul];break;

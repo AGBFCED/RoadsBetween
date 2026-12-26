@@ -67,7 +67,7 @@ assert not expected,expected
 print("PASS CW01A/B oath and failure stages, soldier, enemy factions, nine escorts, actor, quest, ingredient and Gift of Charity forms")
 
 # Stable base records used by the 0.15 stories and their combat resolutions.
-extra={0xa:'Lockpick',0x4da20:'Mushroom02',0x77e1c:'MountainFlower01Blue',
+extra={0x23aa6:'EncAtronachFlame',0x63b46:'GemAmethyst',0xa:'Lockpick',0x4da20:'Mushroom02',0x77e1c:'MountainFlower01Blue',
     0x3ad90:'DeerHide',0x669a2:'FoodVenison',0x65c97:'FoodBread01A',0x2e4e3:'SoulGemPettyFilled',
     0xae723:'CureDisease',0x57a7a:'Skooma',0xdb8a2:'IngotDwarven',0xf11c0:'DwarvenOil',0x3ad52:'BearPelt',
     0xfb994:'AltarArkaySpell',0xfb997:'AltarKynarethSpell',0xfb99a:'AltarTalosSpell',0xfb99b:'AltarZenitharSpell',

@@ -3,7 +3,18 @@
 using SkillAV=RE::ActorValue;
 constexpr SkillAV travelSkills[]={SkillAV::kNone,SkillAV::kSneak,SkillAV::kTwoHanded,SkillAV::kOneHanded,
     SkillAV::kAlchemy,SkillAV::kArchery,SkillAV::kLockpicking,SkillAV::kEnchanting,SkillAV::kSmithing,
-    SkillAV::kAlteration,SkillAV::kRestoration,SkillAV::kIllusion,SkillAV::kSpeech,SkillAV::kPickpocket};
+    SkillAV::kAlteration,SkillAV::kRestoration,SkillAV::kIllusion,SkillAV::kSpeech,SkillAV::kPickpocket,
+    SkillAV::kBlock,SkillAV::kHeavyArmor,SkillAV::kLightArmor,SkillAV::kConjuration,SkillAV::kDestruction};
+constexpr const char* skillNotice[]={"","learnsneak","learnheavy","learnlight","learnalchemy","learnarchery",
+    "learnlock","learnenchant","learnsmith","learnalter","learnrestore","learnillusion","learnspeech",
+    "learnpocket","learnblock","learnheavyArmor","learnlightArmor","learnconjure","learndestroy"};
+static_assert(std::size(skillNotice)==std::size(travelSkills));
+static_assert([]{
+    unsigned bits=0;
+    for(size_t i=1;i<std::size(travelSkills);++i)
+        bits|=1u<<(int(travelSkills[i])-int(SkillAV::kOneHanded));
+    return bits==0x3ffff;
+}());
 static_assert(std::size(travelSkills)==int(Check::count));
 void sampleTraveller(Player* p,JourneyRules& r,const Plan& path){
     auto& f=r.facts;
@@ -69,7 +80,29 @@ bool validateEffects(Player* p,const Ledger& b){
     }
     return true;
 }
-void applyEffects(Player* p,const Ledger& b){
+// Capture the vanilla threshold immediately before the grant. Do not write
+// skill data, force level-ups, or hold an engine pointer across the call.
+void settleLessons(Player* p,Ledger& ledger){
+    for(int i=1;i<int(Check::count);++i){
+        float percent=std::exchange(ledger.earnedBasis[i],0)/100.f;
+        if(percent<=0)continue;
+        auto skills=p->GetInfoRuntimeData().skills;
+        if(!skills||!skills->data)continue;
+        int slot=int(travelSkills[i])-int(SkillAV::kOneHanded);
+        auto before=skills->data->skills[slot];
+        float amount=lessonExperience(before.level,before.levelThreshold,percent);
+        if(!amount)continue;
+        p->AddSkillExperience(travelSkills[i],amount);
+        skills=p->GetInfoRuntimeData().skills;
+        if(!skills||!skills->data)continue;
+        auto after=skills->data->skills[slot];
+        spdlog::info("session {} skill {} {}% threshold {} request {} before {}:{} after {}:{}",
+            serial,slot,percent,before.levelThreshold,amount,before.level,before.xp,after.level,after.xp);
+        if(after.level>before.level||after.xp>before.xp)RE::DebugNotification(tr(skillNotice[i]).c_str());
+    }
+}
+void applyEffects(Player* p,Ledger& b){
+    settleLessons(p,b);
     roadMemory=b.journal;
     for(int i=1;i<int(Check::count);i++)if(b.training[i])p->AddSkillExperience(travelSkills[i],float(b.training[i]));
     if(b.blessing){
@@ -90,9 +123,10 @@ void applyEffects(Player* p,const Ledger& b){
         }
         totalFine+=n;
     }
-    auto summary=std::format("{}  {} {}  /  {} {:+}  /  {} {:+}{}",tr("roadArrive"),tr("roadCount"),b.count,
-        tr("coins"),b.delta[gold],tr("roadDelay"),b.delay,tr("min"));
+    auto summary=std::format("{}  {} {}  /  {} {:+}{}",tr("roadArrive"),tr("roadCount"),b.count,
+        tr("roadDelay"),b.delay,tr("min"));
     lastReport=summary;
+    if(b.delta[gold])lastReport+=std::format("  /  {} {:+}",tr("coins"),b.delta[gold]);
     if(totalFine)lastReport+=std::format("  /  {} {:+}",tr("roadPay"),totalFine);
     for(int i=1;i<supplyCount;i++)if(b.delta[i])
         lastReport+=std::format("  /  {} {:+}",tr(("roadItem"+std::to_string(i)).c_str()),b.delta[i]);

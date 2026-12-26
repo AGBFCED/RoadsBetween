@@ -2,7 +2,7 @@ from pathlib import Path
 import ctypes as c
 import argparse, re, struct, zipfile
 
-VERSION="0.17.0"
+VERSION="0.19.0"
 TARGETS={
     "1.5.97":(0x01050610,0x02000140,"version-1-5-97-0.bin"),
     "1.6.1170":(0x01064920,0x02020060,"versionlib-1-6-1170-0.bin"),
@@ -33,7 +33,7 @@ def smoke(dll,game):
         expected=(r,s,editor)==(runtime,skse,0)
         query=Query(s,r,0,editor)
         assert q(c.byref(query),c.byref(info))==expected,(game,r,s,editor)
-        assert info.name==b'RoadsBetween' and info.release==23
+        assert info.name==b'RoadsBetween' and info.release==25
         # Stop before SKSE::Init. Never initialise the engine with a fake interface.
         if not expected:
             assert not load(c.byref(query))
@@ -41,7 +41,7 @@ def smoke(dll,game):
     if game=="1.6.1170":
         # SKSE 2.2.6 checks the data export even if Query is never called.
         metadata=bytes((c.c_ubyte*0x350).in_dll(api,"SKSEPlugin_Version"))
-        assert struct.unpack_from("<II",metadata)==(1,0x00110000)
+        assert struct.unpack_from("<II",metadata)==(1,0x00130000)
         assert metadata[8:264].split(b"\0")[0]==b"RoadsBetween"
         assert struct.unpack_from("<II",metadata,0x304)==(0,4)
         assert struct.unpack_from("<16I",metadata,0x30c)==(runtime,)+(0,)*15
@@ -63,7 +63,7 @@ def check_translations():
     assert keys[0]==keys[1]
     rates={row[5:]:v for row,v in (line.split("=",1) for line in
         Path("data/RoadsBetween.ini").read_text(encoding="utf8").splitlines() if "=" in line) if row.startswith("Rate_")}
-    assert len(rates)==89 and set(rates)<=keys[0] and set(rates.values())=={"-1"}
+    assert len(rates)==125 and set(rates)<=keys[0] and set(rates.values())=={"-1"}
     timed=set(re.findall(r'(?:"([A-Za-z]+)",(?:[1-9][0-9]*|route\.total\(\)|companyMinutes\(\)|int\(std::ceil))', Path("src/choices.hpp").read_text(encoding="utf8")))
     assert len(timed)==27,timed
     for name in timed:
@@ -72,27 +72,37 @@ def check_translations():
     for path in Path('src').glob('*'):
         assert set(re.findall(r'(?:tr|tell|range|toggle|edit)\("([a-zA-Z]+)"',path.read_text(encoding='utf8')))<=keys[0]
     catalogue=Path("src/adventures.hpp").read_text(encoding='utf8')
-    story_keys=set(re.findall(r'"([a-zA-Z]+)"',catalogue))
+    story_keys=set(re.findall(r'"([a-zA-Z0-9]+)"',catalogue))
     assert story_keys<=keys[0],story_keys-keys[0]
+    for key in re.findall(r'"(learn[a-zA-Z]+)"',Path("src/road_effects.hpp").read_text(encoding='utf8')):
+        assert key in keys[0],key
+    assert len([key for key in keys[0] if re.fullmatch('lessonN[0-9]+Opt[A-C]Begin',key)])==78
     assert len(re.findall(r'^(?:### )\d+\. ',Path('ENCOUNTERS-0.15.md').read_text(encoding='utf8'),re.M))==65
-    for src in ("stories.hpp","choices.hpp"):
+    for src in ("stories.hpp","choices.hpp","follow.hpp"):
         required=set(re.findall(r'"([a-zA-Z]+)"',Path('src',src).read_text(encoding='utf8')))
         assert required<=keys[0],required-keys[0]
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument("--se",type=Path,default=Path("build/outvs"))
-    parser.add_argument("--ae",type=Path,default=Path("build/outae"))
+    parser.add_argument("--ae",type=Path,help="Include AE for release builds only")
     args=parser.parse_args()
-    binaries={"1.5.97":args.se/"Release/RoadsBetween.dll",
-              "1.6.1170":args.ae/"Release/RoadsBetween.dll"}
+    binaries={"1.5.97":args.se/"Release/RoadsBetween.dll"}
+    if args.ae is not None:
+        binaries["1.6.1170"]=args.ae/"Release/RoadsBetween.dll"
     for game,dll in binaries.items():smoke(dll,game)
     import subprocess,sys
     subprocess.run([sys.executable,'tools/expansion.py','--check'],check=True)
     check_translations()
     Path('dist').mkdir(exist_ok=True)
     root='SKSE/Plugins/'
-    skins=[Path("Interface/RoadsBetween/Textures",part+".png") for part in ("Panel","Encounter","Traveller","Progress","Stop")]
+    skins=[Path("Interface/RoadsBetween/Textures",part+".png") for part in ("Panel","Encounter","Traveller","Progress","Stop","SkyDay","SkyDusk","SkyNight")]
     skins.extend(Path("Interface/RoadsBetween/Textures/Buttons",part+".png") for part in ("KeyE","KeyR","KeyEsc","PadA","PadX","PadB"))
+    pictures=Path("Interface/RoadsBetween/Textures/Encounters")
+    skins.extend(pictures/f"Sheet{i}.png" for i in range(1,9))
+    skins.append(pictures/"Insignia.png")
+    for n in range(1,9):
+        dims=struct.unpack(">II",(pictures/f"Sheet{n}.png").read_bytes()[16:24])
+        assert dims[0]==dims[1] and dims[0]>=1024,dims
     assert all(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in skins)
     for game,dll in binaries.items():
         archive=Path(f"dist/RoadsBetween-{VERSION}-Skyrim-{game}-MO2.zip")
@@ -110,14 +120,16 @@ if __name__=='__main__':
             assert not z.testzip() and all(n.startswith((root,"Interface/RoadsBetween/")) for n in z.namelist())
             assert not any(n.lower().endswith((".pex",".psc",".esp",".esl",".esm")) for n in z.namelist())
             assert z.read(root+dll.name)==dll.read_bytes()
-            assert z.read(skins[2].as_posix())==skins[2].read_bytes()
+            assert all(z.read(p.as_posix())==p.read_bytes() for p in skins)
         print('PASS MO2',archive)
+    if args.ae is None:
+        sys.exit(0)
     source=Path(f"dist/RoadsBetween-{VERSION}-source.zip")
     files=[Path(n) for n in ['Interface/RoadsBetween/Travel.ini','README.md','BUILD.md','BACKLOG.md','ENCOUNTERS.md','ENCOUNTERS-0.15.md','CHANGELOG.md','.gitignore','CMakeLists.txt','build.cmd']]
     files.extend(skins+[Path("tools/skin.ps1"),Path("tools/buttons.ps1")])
     for directory in ['src','tests','tools','data']:
         files.extend(sorted(p for p in Path(directory).iterdir() if p.is_file() and p.suffix in
-                            {'.cpp','.hpp','.py','.ini','.txt','.json'}))
+                            {'.cpp','.hpp','.py','.cjs','.html','.ini','.txt','.json'}))
     with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED) as z:
         for path in files:z.write(path,path.as_posix())
     with zipfile.ZipFile(source) as z:

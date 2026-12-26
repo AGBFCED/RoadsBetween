@@ -7,6 +7,7 @@
 #include "projection.hpp"
 #include "style.hpp"
 #include "prompts.hpp"
+#include "illustrations.hpp"
 #include "mounted.hpp"
 #include "runtime.hpp"
 #include "combat.hpp"
@@ -213,10 +214,10 @@ void animate(Map* m,float dt,std::uint32_t t){
     if(before!=trip->state||waiting!=(trip->work.ending!=nullptr)||(before==Phase::scene&&beat!=trip->tales.beat)){
         if(trip->state==Phase::scene&&before==Phase::running){
             if(trip->tales.active==Tale::flood||trip->tales.active==Tale::rockfall)bridgeRoute(*trip);
-            spdlog::info("session {} roadside {} at {:.1f} min",serial,taleNames[numberOf(trip->tales.active)],trip->elapsed);
+            spdlog::info("session {} roadside {} at {:.1f} min",serial,trip->card().title,trip->elapsed);
         }
         armed=now+std::chrono::milliseconds(220);
-        if(trip->state==Phase::choice)spdlog::info("session {} encounter {}/{} {} evade {}%",serial,trip->encountersSeen,trip->cfg.maxEncounters,
+        if(trip->state==Phase::choice)spdlog::info("session {} encounter {}/{} {} evade {}%",serial,trip->encountersSeen,trip->encounterLimit(),
             trip->vanilla?"WETrigger":threatName(trip->threat),trip->cfg.avoid);
         spdlog::info("session {} phase {} elapsed {:.2f} count {}",serial,int(trip->state),trip->elapsed,trip->group);
     }
@@ -337,7 +338,7 @@ void message(SKSE::MessagingInterface::Message* msg){
 }
 void save(Ser* s){
     std::scoped_lock lock(guard);
-    s->WriteRecord('RB15',1,roadMemory);
+    s->WriteRecord('RB15',2,roadMemory);
     if(prisonerMemory)s->WriteRecord('RBPM',1,prisonerMemory);
     if(history.until>0||hasActors(history))s->WriteRecord('RB01',1,history);
     for(auto& group:retired)s->WriteRecord('RBRT',1,group);
@@ -348,7 +349,14 @@ void load(Ser* s){
     discard();history={};
     unsigned type,version,length;
     while(s->GetNextRecordInfo(type,version,length)){
-        if(type=='RB15'&&version==1&&length==sizeof(RoadMemory)){
+        if(type=='RB15'&&version==1&&length==sizeof(LegacyRoadMemory)){
+            LegacyRoadMemory old{};
+            if(s->ReadRecordData(old)==sizeof(old)){
+                auto memory=migrate(old);
+                if(memory.valid())roadMemory=memory;
+            }
+        }
+        if(type=='RB15'&&version==2&&length==sizeof(RoadMemory)){
             RoadMemory memory{};
             if(s->ReadRecordData(memory)==sizeof(memory)&&memory.valid())roadMemory=memory;
         }
@@ -382,7 +390,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
     SKSE::PluginVersionData info{};
     info.PluginName("RoadsBetween");
     info.AuthorName("AGBFCED");
-    info.PluginVersion({0,17,0,0});
+    info.PluginVersion({0,19,0,0});
     info.CompatibleVersions({gameVersion});
     info.UsesStructsPost629();
     info.MinimumRequiredXSEVersion(loaderVersion);
@@ -391,7 +399,7 @@ extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Ve
 #endif
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse,SKSE::PluginInfo* info){
     if(!info)return false;
-    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=23;
+    info->infoVersion=SKSE::PluginInfo::kVersion;info->name="RoadsBetween";info->version=25;
     return compatible(skse);
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* skse){
@@ -421,6 +429,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         storiesEnabled=number("RoadStories",0,1,1);
         settings.stories.chance=number("StoryChance",0,100,18);
         auto& pref=settings.stories.tuning;
+        pref.lessonXP=number("LessonXP",0,1,1);pref.lessonRate=number("LessonRate",0,200,100);
         pref.recent=number("Recent",0,1,1);pref.chains=number("FollowUps",0,1,1);
         pref.summary=number("Summary",0,1,1);pref.effects=number("Effects",0,1,1);
         for(int i=0;i<4;i++)pref.weights[i]=number(weightKeys[i],0,200,100);
@@ -449,7 +458,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         reloadStyle();
         logEnabled=number("Log",0,1,1);
         if(!logEnabled)spdlog::set_level(spdlog::level::off);
-        spdlog::info("Roads Between 0.17.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
+        spdlog::info("Roads Between 0.19.0 | Steam {} | enabled={} simulation={} attacks={} vanilla={}",targetRuntime.version,enabled,simulate,encounters,vanillaEvents);
         auto s=SKSE::GetSerializationInterface();
         s->SetUniqueID('RBtw');s->SetSaveCallback(save);s->SetLoadCallback(load);
         s->SetRevertCallback([](Ser*){std::scoped_lock lock(guard);discard();history={};});

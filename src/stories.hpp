@@ -2,18 +2,21 @@
 // Included inside rb. No engine references in the dialogue or the pending item ledger.
 #include "adventures.hpp"
 constexpr int lastStory=int(taleNames.size())-1;
-static_assert(lastStory==int(Tale::kinRing)&&16+std::size(adventures)==taleNames.size());
+constexpr int firstLesson=int(Tale::lessonN01);
+static_assert(firstLesson==81&&lastStory==116&&16+std::size(adventures)==taleNames.size());
 constexpr int numberOf(Tale t){return static_cast<int>(t);}
-enum Supply {gold,healing,torch,iron,flower,pod,root,redRoot,bloom,lockpick,cap,hide,meat,bread,soul,cure,skooma,ingot,oil,pelt,supplyCount};
+enum Supply {gold,healing,torch,iron,flower,pod,root,redRoot,bloom,lockpick,cap,hide,meat,bread,soul,cure,skooma,ingot,oil,pelt,amethyst,supplyCount};
 using Bag=std::array<int,supplyCount>;
 constexpr std::array<unsigned,supplyCount> itemIDs{0xf,0x3eadd,0x1d4ec,0x5ace4,0x516c8,0x7e8b7,0x59b86,0xb701a,
-    0x77e1c,0xa,0x4da20,0x3ad90,0x669a2,0x65c97,0x2e4e3,0xae723,0x57a7a,0xdb8a2,0xf11c0,0x3ad52};
+    0x77e1c,0xa,0x4da20,0x3ad90,0x669a2,0x65c97,0x2e4e3,0xae723,0x57a7a,0xdb8a2,0xf11c0,0x3ad52,0x63b46};
 enum class Meeting {none,hunter,deer,merchant,guard,dragon,nazeem};
 enum class Battle { ordinary, checkpoint, pursuit, exposed };
 struct Site {
     bool road=false,forest=false,marsh=false,grave=false,army=false,pass=false,
          river=false,shelter=false,camp=false,isolated=false,fork=false,whiterun=false,rootBank=false;
     std::optional<Point> crossing;
+    bool town=false,fort=false,ruin=false,dwemer=false,mine=false,docks=false,coast=false,
+         shrine=false,woodMill=false,stable=false,bridge=false,cold=false,water=false,trainingGround=false,hostileCamp=false;
     int owner=0,bounty=0,district=-1;
     unsigned merchant=0,dragon=0,guard=0,crimeFaction=0;
 };
@@ -65,7 +68,7 @@ struct JourneyRules {
 struct Ledger {
     RoadMemory journal{};
     std::array<int,10> fine{};
-    std::array<int,int(Check::count)> training{};
+    std::array<int,int(Check::count)> training{},earnedBasis{};
     int blessing=0,count=0,delay=0;
     bool delivered=false,confiscated=false,exposure=false,clue=false;
     Bag delta{};
@@ -102,7 +105,13 @@ struct Card {
     Option first{},second{},third{};
 };
 enum class Beat { opening,more,aid,trap,interview,camp,shop,reveal,duel,receipt };
+enum class Link {none,parcel,smuggler,passage,friendRoad,reprisal,shadow,fever,patrol,camp,count};
 struct Tales {
+    Link link=Link::none;
+    std::array<bool,int(Link::count)> linked{};
+    int allowance=0;
+    void shiftLimit(int amount){allowance=std::clamp(allowance+amount,-3,3);}
+
     std::array<bool,taleNames.size()> seen{};
     Tale active=Tale::none;
     Beat beat=Beat::opening;
@@ -117,7 +126,7 @@ struct Tales {
     double shortcutFrom=-1,paceFrom=0,priorExtra=0;
     int paceSteps=0;
     int timeSteps()const{return std::clamp(paceSteps+int(ledger.journal.has(DarkGift)),-3,3);}
-    double timeFactor()const{return (1.+timeSteps()*.10)*(shortcutFrom<0?1.:.80);}
+    double timeFactor()const{return (shortcutFrom<0?1.:.80)/(1.-timeSteps()*.20);}
     double speed()const{return 1./timeFactor();}
     double shortcutSaving(double remaining)const{
         return shortcutFrom<0?std::max(0.,remaining)*timeFactor()*.20:0.;
@@ -170,6 +179,7 @@ struct Tales {
         if(n>=16){
             auto& event=adventures[n-16];
             if(event.combat&&!zone)return false;
+            if(event.gate==Gate::lesson)return lessonSite(n-firstLesson+1,site,rules.facts,hour,rules.clear,rules.side);
             if(event.gate==Gate::ill&&ledger.journal.sickUntil>rules.facts.day+(at+extra(at))/1440.)return true;
             return suitable(event.gate,site,rules.facts,ledger.journal,rules.memoryAtStart,
                 rules.stock[gold]+ledger.delta[gold],hour,rules.rain,rules.clear,rules.war,rules.mainland);

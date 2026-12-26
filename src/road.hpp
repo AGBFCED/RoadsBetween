@@ -92,16 +92,16 @@ inline std::optional<Plan> plan(Point here,int dest) {
     }
     return p;
 }
-enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll,imperial,stormcloak,caravanGuard,duelist,mercenary,ghost,thalmor,spider,silver,dawn };
+enum class Threat { bandit,vampire,cultist,wolf,bear,sabre,troll,imperial,stormcloak,caravanGuard,duelist,mercenary,ghost,thalmor,spider,silver,dawn,flame };
 constexpr std::array<const char*,9> names{"bandit","vampire","cultist","wolf","bear","sabre","troll","imperials","stormcloaks"};
 // Entries after the nine shared pools are story-only. A checkpoint declaration still has two guards.
-constexpr int minGroup[]={3,2,2,3,1,1,1,3,3,3,1,3,1,3,1,3,3},maxGroup[]={5,3,3,5,1,2,1,5,5,3,1,3,1,3,1,3,3};
-static_assert(std::size(minGroup)==names.size()+8&&std::size(maxGroup)==std::size(minGroup));
+constexpr int minGroup[]={3,2,2,3,1,1,1,3,3,3,1,3,1,3,1,3,3,1},maxGroup[]={5,3,3,5,1,2,1,5,5,3,1,3,1,3,1,3,3,1};
+static_assert(std::size(minGroup)==names.size()+9&&std::size(maxGroup)==std::size(minGroup));
 constexpr unsigned trollBase(unsigned level){return level>=22?0x23abb:0x23aba;}
 constexpr int typeIndex(Threat t){return static_cast<int>(t);}
 constexpr const char* threatName(Threat t){
     if(t>=Threat::caravanGuard){
-        constexpr const char* labels[]={"caravanGuard","roadDuel","roadEnemy","roadGhost","roadThalmor","roadSpider","roadSilver","roadDawn"};
+        constexpr const char* labels[]={"caravanGuard","roadDuel","roadEnemy","roadGhost","roadThalmor","roadSpider","roadSilver","roadDawn","roadFlame"};
         return labels[typeIndex(t)-typeIndex(Threat::caravanGuard)];
     }
     return names[typeIndex(t)];
@@ -222,12 +222,23 @@ struct Session {
     double elapsed=0;
     size_t next=1,last=0;
     int encountersSeen=0;
-    double nextEligible=0;
+    double nextEligible=0,followAfter=0;
+    bool showcase=false;
+    int followCount=0;
+    int encounterLimit()const{return cfg.maxEncounters?std::max(0,cfg.maxEncounters+tales.allowance):0;}
+    double clockElapsed()const{
+        double value=elapsed+tales.extra(elapsed);
+        if(state==Phase::activity&&!work.ending&&tales.active!=Tale::caravan&&
+          !(tales.active==Tale::flood&&work.choice==Action::stop)&&
+          !(tales.active==Tale::rockfall&&work.choice==Action::back))
+            value+=work.minutes*work.fraction();
+        return value;
+    }
     bool vanilla=false;
     int group=0;
     Threat threat=Threat::bandit;
     std::mt19937 rng;
-    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){tales.ledger.memory=cfg.stories.memory;
+    Session(Plan p,Config c,unsigned seed):route(std::move(p)),cfg(c),rng(seed){showcase=cfg.stories.sample!=0;tales.ledger.memory=cfg.stories.memory;
         tales.ledger.journal=cfg.stories.memoryAtStart;}
     int roll(int n){return std::uniform_int_distribution<int>(1,n)(rng);}
     double dayAt(double at)const{return cfg.stories.facts.day+(at+tales.extra(at))/1440.;}
@@ -282,6 +293,7 @@ struct Session {
         elapsed=minutes;
         vanilla=isVanilla;
         ++encountersSeen;
+        followAfter=minutes+std::min(18.,(route.total()-minutes)*.42);
         nextEligible=minutes+cfg.gapMinutes;
         cfg.force=0;  // A test encounter never forces the rest of the journey.
         state=Phase::choice;
@@ -303,7 +315,8 @@ struct Session {
             }
             if((!s.halt&&!safe(s.node))||s.minutes<0.1)continue;
             last=i;
-            if(encountersSeen>=cfg.maxEncounters||s.minutes<nextEligible)continue;
+            if(!s.trigger&&i+1<route.steps.size()&&s.minutes>=followAfter&&offerLink(i,false))return;
+            if(encountersSeen>=encounterLimit()||s.minutes<nextEligible)continue;
             if(cfg.stories.sample){
                 if(s.minutes>=route.total()/3.&&offer())return;
                 continue;
@@ -319,13 +332,14 @@ struct Session {
                 int risk=tales.nextRisk;tales.nextRisk=0;
                 if(!chooseThreat()&&(risk<=0||!chooseThreat()))continue;
                 if(risk<0&&roll(2)==1)continue;
-                if(threat==Threat::bandit&&offerFriend())return;
                 tales.ledger.journal.last[firstAttack+typeIndex(threat)]=float(dayAt(s.minutes));
                 prompt(s.minutes,false);return;
             }
         }
         elapsed=target;
         if(target>=route.total()){
+            // Drain pending stories before consuming the endpoint, even on roads without a halt.
+            if(offerLink(route.steps.size()-1,true))return;
             state=Phase::ready;last=route.steps.size()-1;group=0;
         }
     }
@@ -337,7 +351,7 @@ struct Session {
             if(a==Action::back)state=Phase::cancelled;
             break;
         case Phase::running:
-            if(a==Action::stop && last)state=Phase::stopPrompt;
+            if(a==Action::stop && last&&last+1<route.steps.size())state=Phase::stopPrompt;
             if(a==Action::back)state=Phase::cancelled;
             break;
         case Phase::scene:selectOption(a);break;
@@ -370,10 +384,10 @@ struct Session {
         ticket.target.minutes+=tales.extra(ticket.target.minutes);
         ticket.ledger=tales.ledger;
         auto& book=ticket.ledger;
-        book.count=encountersSeen;
+        book.count=encountersSeen+followCount;
         book.delay=int(std::lround(ticket.target.minutes-route.steps[last].minutes));
         if(ticket.endpoint&&book.journal.has(Parcel)){
-            book.delivered=true;book.journal.drop(Parcel|Contraband);book.delta[gold]+=100;
+            book.delivered=true;book.journal.drop(Parcel|Contraband);
         }
         if(book.journal.has(Family)&&cfg.stories.facts.city&&ticket.endpoint)book.journal.add(KinReady);
         if(threat==Threat::caravanGuard&&group)book.journal.add(Revenge);

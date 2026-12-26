@@ -78,6 +78,58 @@ bool isDragonActor(RE::Actor* a){
     return race&&(race->GetFormID()==0x12e82||race->GetFormID()==0x1052a3||
         std::string_view(race->formEditorID.c_str()).find("DragonRace")!=std::string_view::npos);
 }
+// Current map markers include plugin locations. Sample once on the game
+// thread and keep plain coordinates only for the duration of route tagging.
+void tagLessonSites(Plan& path,size_t first,const JourneyRules& rules){
+    using M=RE::MARKER_TYPE;
+    auto player=Player::GetSingleton();
+    if(!player)return;
+    std::vector<std::pair<Point,M>> nearby;
+    for(auto& handle:player->GetPlayerRuntimeData().currentMapMarkers){
+        auto ref=handle.get();
+        if(!ref||ref->IsDeleted()||ref->IsDisabled()||worldOf(ref.get())!=travelWorld)continue;
+        auto m=ref->extraList.GetByType<RE::ExtraMapMarker>();
+        if(m&&m->mapData)nearby.emplace_back(position(ref.get()),m->mapData->type.get());
+    }
+    for(size_t i=first;i+1<path.steps.size();++i){
+        auto& step=path.steps[i];auto& s=step.site;const auto p=step.pos;
+        if(!step.halt&&!safe(step.node))continue;
+        s.town=rules.mainland&&closeTo(p,terrain::town,11000);
+        s.cold=rules.storm||(rules.mainland&&(p.y>59000||p.z>4800));
+        s.water=s.river||s.rootBank||s.marsh;
+        if(rules.mainland){
+            s.water|=closeTo(p,terrain::nirnroots,6500);
+            if(closeTo(p,terrain::bridges,6000)){
+                for(size_t j=i;j<path.steps.size()&&path.steps[j].minutes-step.minutes<=18;j++)
+                    if(closeTo(path.steps[j].pos,terrain::bridges,1500)){
+                        s.bridge=s.water=true;break;
+                    }
+            }
+            s.coast=p.y>88000&&p.z<-7000;
+        }
+        for(const auto& [q,marker]:nearby){
+            if(std::abs(p.x-q.x)>11000||std::abs(p.y-q.y)>11000||distance(p,q)>11000)continue;
+            switch(marker){
+            case M::kCity:case M::kTown:case M::kSettlement:case M::kDLC02RavenRock:s.town=true;break;
+            case M::kMine:case M::kSmelter:s.mine=true;break;
+            case M::kNordicTower:case M::kImperialTower:case M::kFort:s.fort=true;break;
+            case M::kDwemerRuin:s.dwemer=s.ruin=true;break;
+            case M::kNordicRuin:s.ruin=true;break;
+            case M::kLighthouse:case M::kShipwreck:s.coast=s.water=true;break;
+            case M::kDocks:s.docks=s.coast=s.water=true;break;
+            case M::kShrine:case M::kAltar:s.shrine=true;break;
+            case M::kStable:s.stable=true;break;
+            case M::kWoodMill:s.woodMill=true;break;
+            case M::kImperialCamp:case M::kStormcloakCamp:
+                if(enemies(rules.side,marker==M::kImperialCamp?1:2))s.hostileCamp=true;
+                else s.trainingGround=true;
+                break;
+            default:break;
+            }
+        }
+        if(s.town&&s.coast)s.docks=true;
+    }
+}
 void tagRoad(Plan& road,const JourneyRules& r,size_t first=1){
     const bool mainlandRoad=travelWorld==60;
     std::array<District,9> holds{};
@@ -116,6 +168,7 @@ void tagRoad(Plan& road,const JourneyRules& r,size_t first=1){
             }
         }
     }
+    tagLessonSites(road,first,r);
     auto nearest=[&](RE::Actor* actor,double radius,unsigned Site::* field){
         if(!actor||actor->IsDead()||!active(actor)||worldOf(actor)!=travelWorld)return;
         auto p=position(actor);Step* candidate=nullptr;
@@ -175,9 +228,17 @@ void prepareStories(Player* player,Plan& road,Config& cfg){
     r.memoryAtStart=roadMemory;r.facts.day=startDay;
     r.mainland=travelWorld==60;
     r.sample=simulate?sampleTale:0;
-    if(!storiesEnabled||cfg.maxEncounters==0){r.suppressed=true;r.sample=0;return;}
-    if(!r.sample&&!r.hasStories())return;
+    r.start=startHour;r.memory=prisonerMemory;
+    if(!storiesEnabled){r.suppressed=true;r.tuning.chains=false;r.sample=0;return;}
+    if(!cfg.maxEncounters){r.suppressed=true;r.sample=0;}
+    if(!r.sample&&!r.hasStories()&&!(r.tuning.chains&&(r.memory||r.memoryAtStart.flags||r.memoryAtStart.purse||r.memoryAtStart.sickUntil>startDay)))return;
     sampleTraveller(player,r,road);
+    r.facts.flameReady=RE::TESForm::LookupByID<RE::TESNPC>(0x23aa6)!=nullptr;
+    r.facts.ghostReady=RE::TESForm::LookupByID<RE::TESLevCharacter>(0x104b62)!=nullptr;
+    r.facts.banditReady=cfg.bandits&&cfg.allowed[0]&&cfg.rates[0]!=0&&
+        RE::TESForm::LookupByID<RE::TESLevCharacter>(0x39cfc)&&
+        RE::TESForm::LookupByID<RE::TESLevCharacter>(0x3dec8)&&
+        RE::TESForm::LookupByID<RE::TESLevCharacter>(0x1e770);
     auto roots=RE::TESForm::LookupByID<RE::TESQuest>(0xc9ba0);
     r.redUnlocked=roots&&roots->IsCompleted();
     r.nazeemAlive=nazeemActor()!=nullptr;
@@ -193,7 +254,6 @@ void prepareStories(Player* player,Plan& road,Config& cfg){
         if(r.sample==numberOf(Tale::cart))r.stock[iron]=supplies(player)[iron];
         return;
     }
-    r.start=startHour;r.memory=prisonerMemory;
     r.stock=supplies(player);
     auto war=RE::TESForm::LookupByID<RE::TESQuest>(0x19e53);
     r.war=war&&war->IsRunning()&&!war->IsCompleted();

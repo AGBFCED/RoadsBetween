@@ -1,0 +1,75 @@
+showArt 인카운터 삽화 표시/Show encounter illustrations
+artScale 삽화 크기/Illustration size
+artNative 원본 크기로 복원 (100%)/Restore native size (100%)
+artEnlarged 원본보다 크게 표시하면 그림이 흐려질 수 있습니다./Enlarged illustrations may look softer.
+showSky 화면 상단 해와 달 표시/Show sun and moon
+skyScale 해와 달 크기/Sun and moon size
+purseHeld 주운 주머니/Lost purse
+stoneHeld 검은 돌/Black stone
+spiritNear 망령의 추적/Haunted
+sealHeldPass 검문 면제증/Sealed pass
+forgedHeld 위조 통행증/Forged pass
+friendNear 길손의 약속/Ally
+debtNear 상단의 추적/Caravan pursuit
+diceNear 재대결 약속/Rematch
+huntNear 포로 은닉/Fugitive hidden
+watchFriend 순찰대의 신뢰/Patrol favour
+feverHeld 열병/Fever
+busier 번화한 길  조우 증가/Busy road  Extra encounters
+quieter 한적한 길  조우 감소/Quiet road  Fewer encounters
+sealName 붉은 매듭 두 개/Two red knots
+sealStory 우편 마차에서 내린 여자가 소포와 똑같이 묶은 끈을 보여 줍니다./A courier steps down from a wagon and shows you two matching knots.
+sealHand 소포를 건네고 옛길을 묻는다/Hand it over and ask about the old road
+sealKeep 직접 배달하러 큰길로 간다/Keep to the main road and deliver it yourself
+sealSent 끈을 풀어 편지를 확인한 여자가 조용한 우편 도로를 알려 줍니다./The courier checks the letter and points out a quiet postal road.
+sealHeld 마차 뒤를 따라가자 장터로 향하는 길손들이 합류합니다./You follow the wagon into a stream of market folk.
+coastName 소포에서 새는 향기/A scent on the wind
+coastStory 붉은 끈 아래로 스쿠마가 샙니다. 가면 쓴 여자가 뒤따라왔습니다./Skooma seeps through the wrapping. The masked woman has followed you.
+coastReturn 돌려주고 뒷길로 떠난다/Give it back and take a back road
+coastHide 다시 싸서 배달한다/Rewrap it and finish the delivery
+coastGone 여자가 말없이 소포를 받아 갑니다. 뒷길에는 아무도 없습니다./She takes the parcel without a word. The back road lies empty.
+coastKept 천을 덧댔지만 냄새를 맡은 사람들이 뒤를 돌아봅니다./Even through fresh cloth the scent turns heads.
+postName 갈림길의 초소/The sentry at the fork
+postStory 초병이 산길의 빗장을 가리킵니다. "통행증을 맡기면 열어 주지."/The sentry taps the mountain gate. "Leave your pass and I will open it."
+postSpend 통행증을 맡기고 산길로 간다/Trade the pass for the mountain road
+postSave 다음 검문을 위해 아껴 둔다/Keep the pass for the next inspection
+postUsed 빗장이 열립니다. 사람 소리 대신 솔바람만 들립니다./The gate opens onto a trail quiet enough to hear the pines.
+postLeft 통행증을 주머니 깊이 넣고 본길에 합류합니다./You tuck the pass away and rejoin the main road.
+forkName 다시 만난 길손/A familiar traveller
+forkStory 앞서 길을 알려 준 여행자가 손을 흔듭니다. "이번에는 제가 안내할게요."/The traveller you helped waves. "My turn to show you the way."
+forkAlone 조용한 샛길을 묻는다/Ask for a quiet path
+forkTogether 함께 갈 사람을 소개받는다/Meet the travelling party
+forkClear 길손이 가르쳐 준 길에는 새 발자국만 남아 있습니다./Only bird tracks mark the trail your friend showed you.
+forkMeal 길손이 자리를 내줍니다. 둘러앉은 일행이 빵을 나눠 줍니다./Your friend seats you with the party and passes you bread.
+debtName 부서진 바퀴의 전갈/The broken wheel
+debtStory 상단의 사환이 쪽지를 건넵니다. 짐을 나르면 지난 일은 묻어 두겠답니다./A caravan boy offers to settle the old debt if you unload a wagon.
+debtWork 짐을 나르고 화해한다/Unload the wagon and make peace
+debtRefuse 제안을 거절한다/Refuse the offer
+debtClear 마지막 자루를 내리자 사환이 빵 한 덩이를 건네고 쪽지를 찢습니다./The boy gives you a loaf and tears up the note.
+debtLetter 사환이 전령을 불러 모읍니다. 상단은 아직 포기하지 않았습니다./The boy calls the messengers together. The caravan has not forgotten.
+waterName 물에 비친 검은 그림자/A second shadow
+waterStory 샘에 비친 그림자가 하나 더 있습니다. 손을 담그자 그림자가 움찔합니다./A second shadow in the spring flinches at your touch.
+waterWash 샘물에 저주를 씻는다/Wash the curse away
+waterStay 그림자를 받아들인다/Keep the shadow
+waterGone 그림자가 물결에 흩어집니다. 발걸음이 한결 가벼워졌습니다./The shadow breaks into ripples. Your feet feel lighter.
+waterVoice 물가에서 당신의 목소리를 들은 사람들이 고개를 돌립니다./Strangers turn at the sound of your voice in the water.
+feverName 약초상의 진찰/The herbalist's advice
+feverStory 약초상이 이마에 손을 짚습니다. "치료약이 있으면 지금 마셔요."/An herbalist feels your forehead. "If you carry a cure, use it now."
+feverDrink 질병 치료 물약을 마신다/Drink a cure disease potion
+feverRest 인적 드문 그늘로 간다/Take the shaded trail
+feverCured 씁쓸한 약을 삼키니 이마의 열이 가십니다./You swallow the bitter medicine. The fever breaks.
+feverShade 그늘진 길은 조용하지만 이마는 아직 뜨겁습니다./The shaded path is quiet, but your forehead still burns.
+scoutName 길 위의 소문/News from the road
+scoutHunt 포로를 숨겨 준 사람을 찾는다며 전령이 수배지를 돌립니다./A courier is asking who sheltered the prisoner.
+scoutFriend 전령이 당신을 알아보고 다음 초소의 소식을 전합니다./A courier recognises you and shares news from the next post.
+scoutHide 소문을 피해 샛길로 간다/Avoid the crowds
+scoutAsk 사람들 사이에서 더 들어 본다/Mingle and listen
+scoutQuiet 전령의 목소리가 멀어집니다. 다음 초소의 반응은 아직 모릅니다./The courier falls behind. The next patrol may still remember you.
+scoutCrowd 전령 주변에 사람들이 모입니다. 다음 검문까지 소문이 따라붙겠습니다./A crowd gathers. Word will travel to the next patrol.
+fireName 비가 그친 야영지/After the rain
+fireStory 천 조각을 따라가니 숲길과 장터 길이 갈라지는 곳에 불이 피어 있습니다./You follow the cloth markers to a fire where two roads meet.
+fireRest 숲길로 가는 사냥꾼을 따라간다/Follow the hunter into the woods
+fireMeet 장터로 가는 상인과 어울린다/Join the traders bound for market
+fireQuiet 사냥꾼이 잔가지를 젖혀 조용한 숲길을 열어 줍니다./The hunter parts the branches to reveal a quiet trail.
+fireVoices 상인들의 종소리에 길손들이 하나둘 합류합니다./Bells on the traders' carts draw other travellers to the road.
+followHint 후속 이야기는 한도와 대기 시간을 건너뜁니다. 개별 끄기와 확률 0은 유지합니다./Follow-ups bypass limits and cooldowns. Off and zero rates still apply.

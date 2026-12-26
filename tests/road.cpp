@@ -3,6 +3,7 @@
 #include "projection.hpp"
 #include "style.hpp"
 #include "prompts.hpp"
+#include "illustrations.hpp"
 #include "mounted.hpp"
 #include "runtime.hpp"
 #include "combat.hpp"
@@ -26,6 +27,7 @@ Session begin(Config c,unsigned seed=23) {
 }
 Arrival finish(Session& s) {
     auto r=s.take();
+    if(!r)std::fprintf(stderr,"no arrival state=%d story=%d link=%d minute=%.2f\n",int(s.state),numberOf(s.tales.active),int(s.tales.link),s.elapsed);
     CHECK(r.has_value());
     s.act(Action::accept);s.advance(120);CHECK(!s.take());
     return *r;
@@ -86,9 +88,9 @@ void storiesTest(){
     {
         auto s=scene(Tale::cart);
         s.cfg.stories.stock[iron]=0;
-        CHECK(s.card().second.label&&s.card().first.minutes==60&&s.card().first.amount==45);
+        CHECK(s.card().second.label&&s.card().first.minutes==60&&s.card().first.amount==22);
         choose(s,Action::accept);s.advance(20);
-        auto a=finish(s);CHECK(a.target.minutes==210&&a.ledger.delta[iron]==0&&a.ledger.delta[gold]==45);
+        auto a=finish(s);CHECK(a.target.minutes==210&&a.ledger.delta[iron]==0&&a.ledger.delta[gold]==22);
         s=scene(Tale::cart);s.cfg.stories.stock[iron]=1;
         CHECK(s.card().second.label&&s.card().first.minutes==30&&s.card().first.amount==90);
         choose(s,Action::accept);s.advance(20);
@@ -127,7 +129,7 @@ void storiesTest(){
         choose(s,Action::accept);choose(s,Action::accept);s.advance(20);
         CHECK(s.tales.beat==Beat::reveal&&s.encountersSeen==1&&s.tales.ledger.delta[gold]==0);
         choose(s,Action::accept);choose(s,Action::accept);s.advance(20);
-        CHECK(finish(s).ledger.delta[gold]==60);
+        CHECK(s.tales.allowance==-1&&finish(s).ledger.delta[gold]==0);
         s=scene(Tale::herbs);s.cfg.stories.alchemy=45;choose(s,Action::accept);
         CHECK(s.tales.ledger.delta[pod]==2&&s.tales.ledger.delta[flower]==2);
         s=scene(Tale::caravan);choose(s,Action::stop);
@@ -337,6 +339,7 @@ void eventTest(){
     std::printf("PASS one-trip shortcut, weighted stories (%d/10000), attacks (%d/10000), bounty and option odds\n",visits,ambushes);
 }
 #include "adventures.hpp"
+#include "lessons.hpp"
 void passageTest(){
     Portals portals{0x07000000,0x03000000};
     unsigned worlds[]={0x1a26f,0x1691d,0x16bb4,0x37edf,0x16d71};
@@ -379,6 +382,181 @@ void passageTest(){
     CHECK(!stop.endpoint&&distance(stop.target.pos,road[17])==0);
     std::puts("PASS city gates, sub-markers, ship both ways, Dawnguard, Volkihar, stop and battle");
 }
+void linkedTravelTest(){
+    Config c;c.maxEncounters=1;c.stories.allow.fill(true);c.bandits=c.vanilla=false;
+    c.stories.rates[numberOf(Tale::sealedParcel)]=100;
+    c.gapMinutes=120;
+    auto s=begin(c);s.advance(100);
+    CHECK(s.tales.active==Tale::sealedParcel);
+    s.tales.secret=false;
+    choose(s,Action::accept);choose(s,Action::accept);
+    CHECK(s.tales.ledger.journal.has(Parcel)&&s.encountersSeen==1);
+    s.advance(100);
+    CHECK(s.tales.link==Link::parcel&&s.encountersSeen==1&&s.followCount==1&&s.elapsed==110);
+    choose(s,Action::stop);choose(s,Action::accept);
+    CHECK(s.encounterLimit()==2&&s.cfg.maxEncounters==1);
+    s.advance(100);
+    auto done=finish(s);
+    CHECK(done.endpoint&&done.ledger.delivered&&done.ledger.delta[gold]==0&&done.ledger.count==2);
+    CHECK(!done.ledger.journal.has(Parcel));
+    c.stories.rates.fill(-1);c.maxEncounters=0;
+    auto& m=c.stories.memoryAtStart;
+    m.add(Family|Parcel|Contraband|Seal|Rematch|Ally|Revenge|Stone);m.purse=17;
+    m.last.fill(1);m.sickUntil=2;c.stories.facts.day=1;c.stories.stock[gold]=17;
+    c.stories.stock[cure]=1;c.stories.memory=-1;c.stories.suppressed=true;
+    Plan shortPath;shortPath.steps={{road[4],0,-1},{road[5],1,-2}};
+    Session chain(shortPath,c,19);chain.act(Action::accept);chain.tales.campLead=true;
+    std::set<std::string> titles;
+    for(int i=0;i<20;i++){
+        chain.advance(100);
+        if(chain.state==Phase::ready)break;
+        CHECK(chain.state==Phase::scene&&chain.last==1&&!chain.group&&!chain.take());
+        auto title=chain.card().title;
+        CHECK(titles.insert(title).second);
+        CHECK(chain.encountersSeen==0&&chain.encounterLimit()==0);
+        if(chain.tales.active==Tale::shadeHunt)CHECK(!chain.card().third.label);
+        if(chain.tales.active==Tale::diceAgain)CHECK(!chain.card().first.available);
+        auto action=chain.tales.active==Tale::shadeHunt||!chain.card().first.available?Action::stop:Action::accept;
+        choose(chain,action);
+        if(chain.state==Phase::scene){
+            CHECK(chain.tales.beat==Beat::receipt&&std::string(chain.card().title)==title);
+            choose(chain,Action::accept);
+        }
+    }
+    auto final=finish(chain);
+    CHECK(titles.size()==13&&final.endpoint&&final.ledger.count==13&&!final.count);
+    CHECK(!final.ledger.journal.flags&&!final.ledger.journal.purse&&!final.ledger.journal.sickUntil);
+    CHECK(final.ledger.delta[gold]==-17&&final.ledger.delta[cure]==-1);
+    c.stories.tuning.chains=false;
+    auto silent=begin(c);silent.advance(40);CHECK(finish(silent).ledger.count==0);
+    c.stories.tuning.chains=true;c.stories.memory=0;m={};m.add(Family);
+    c.stories.rates[numberOf(Tale::kinRing)]=0;
+    silent=begin(c);silent.advance(40);CHECK(finish(silent).ledger.journal.has(Family));
+    c.stories.rates[numberOf(Tale::kinRing)]=1;
+    auto carry=begin(c);carry.advance(40);CHECK(carry.tales.active==Tale::kinRing);
+    choose(carry,Action::accept);carry.act(Action::back);
+    CHECK(!carry.take()&&c.stories.memoryAtStart.has(Family));
+    // An earned limit change affects the next real event and expires with the trip.
+    c={};c.bandits=c.vanilla=false;c.maxEncounters=1;c.stories.allow.fill(true);
+    auto id=numberOf(Tale::boaster);c.stories.rates[id]=100;
+    auto lively=begin(c);lively.route.steps[1].site.road=true;lively.advance(20);CHECK(lively.tales.active==Tale::boaster);
+    lively.tales.shiftLimit(1);lively.cfg.stories.rates[numberOf(Tale::skyVista)]=100;
+    lively.cfg.stories.clear=true;
+    choose(lively,Action::back);choose(lively,Action::accept);lively.advance(40);
+    CHECK(lively.tales.active==Tale::skyVista&&lively.encountersSeen==2&&c.maxEncounters==1);
+    c.maxEncounters=2;auto quiet=begin(c);quiet.route.steps[1].site.road=true;quiet.advance(20);quiet.tales.shiftLimit(-1);
+    quiet.cfg.stories.rates[numberOf(Tale::skyVista)]=100;quiet.cfg.stories.clear=true;
+    choose(quiet,Action::back);choose(quiet,Action::accept);quiet.advance(40);
+    CHECK(finish(quiet).ledger.count==1&&c.maxEncounters==2);
+    for(int minute=0;minute<2880;++minute){
+        auto sun=screen::orbit(minute,false),moon=screen::orbit(minute,true);
+        CHECK(std::abs(sun.light+moon.light-1)<.001);
+        CHECK(eq(sun.x,screen::orbit(minute+1440,false).x)||sun.light==0);
+        CHECK(std::abs(sun.height+moon.height)<.001);
+        auto sky=screen::skyBlend(sun.height);
+        CHECK(sky.night==(sun.height<0));
+        CHECK(sky.twilight>=0&&sky.twilight<=1&&sky.foreground>=0&&sky.foreground<=1);
+        CHECK(std::abs(sky.foreground+sky.twilight*(1-sky.foreground)-.8f)<.0001f);
+        if(minute%720==360)CHECK(sky.twilight>.799f&&sky.foreground<.001f);
+        if(minute%720==0)CHECK(sky.foreground>.799f&&sky.twilight<.001f);
+    }
+    CHECK(screen::orbit(720,false).height==1&&screen::orbit(0,true).height==1);
+    CHECK(screen::orbit(540,false).x<0&&screen::orbit(900,false).x>0);
+    auto repair=scene(Tale::cart);repair.act(Action::accept);
+    CHECK(eq(repair.clockElapsed(),60));
+    repair.advance(repair.work.duration*.5);CHECK(eq(repair.clockElapsed(),75));
+    repair.advance(12);CHECK(eq(repair.clockElapsed(),90));
+    TravelStyle style;std::istringstream input("ShowSky=0\n");
+    CHECK(style.read(input)&&!style.sky&&style.skyScale==75);
+    std::istringstream smallSky("SkyScale=18\nScale=130\n");
+    CHECK(style.read(smallSky)&&style.skyScale==60&&eq(style.scale,1.3));
+    std::istringstream largeSky("SkyScale=180\n");
+    CHECK(style.read(largeSky)&&style.skyScale==100);
+    style.skyScale=78;
+    std::istringstream oldStyle("Scale=130\n");
+    std::istringstream savedStyle(style.updated(oldStyle));
+    TravelStyle restored;
+    CHECK(restored.read(savedStyle)&&restored.skyScale==78&&eq(restored.scale,1.3));
+    std::puts("PASS sky cycle, action clock, 13 linked scenes at zero limit, extra/fewer encounters, cancellation");
+}
+void artTest(){
+    namespace art=rb::illustrations;
+    std::set<int> seals;
+    for(int id=1;id<=108;id++){
+        auto p=art::resolve(id,id<=36||(id>=55&&id<=72));
+        auto tile=art::tile(p.id);
+        CHECK(tile.sheet==0||tile.sheet==1||tile.sheet==3);
+        CHECK(tile.left>0&&tile.right<1&&tile.top>0&&tile.bottom<1);
+        CHECK(art::resolve(id,true).id==id);
+        if(p.seal>=0)seals.insert(p.seal);
+    }
+    CHECK(seals.size()==54&&*seals.rbegin()==53);
+    CHECK(art::tile(145).sheet<0&&art::tile(0).sheet<0);
+    auto trip=scene(Tale::stranger);
+    trip.tales.secret=true;
+    CHECK(art::select(trip)==1);
+    trip.tales.beat=Beat::trap;CHECK(art::select(trip)==art::trap);
+    trip.tales.beat=Beat::opening;
+    for(int i=1;i<=80;i++){trip.tales.active=Tale(i);CHECK(art::select(trip)>0);}
+    for(int i=81;i<=116;++i){
+        trip.tales.active=Tale(i);CHECK(art::select(trip)==i+28);
+        CHECK(art::resolve(i+28,false).id==0&&art::resolve(i+28,true).id==i+28);
+    }
+    for(int i=1;i<=9;i++){trip.tales.link=Link(i);CHECK(art::select(trip)==90+i);}
+    trip.tales.link=Link::none;
+    trip.state=Phase::choice;trip.vanilla=false;
+    for(int i=0;i<9;i++){trip.threat=Threat(i);CHECK(art::select(trip)==81+i);}
+    trip.vanilla=true;CHECK(art::select(trip)==90);
+    trip.state=Phase::running;CHECK(!art::select(trip));
+    trip.state=Phase::activity;trip.tales.active=Tale::cart;
+    CHECK(art::select(trip)==4);
+    trip.work.ending="paidFix";CHECK(art::select(trip)==108);
+    TravelStyle style;std::istringstream pref("ShowArt=0\n");
+    CHECK(style.read(pref)&&!style.pictures&&style.artScale==100);
+    std::istringstream smallArt("ArtScale=-80\n"),largeArt("ArtScale=999\n");
+    CHECK(style.read(smallArt)&&style.artScale==50);
+    CHECK(style.read(largeArt)&&style.artScale==225);
+    style.artScale=135;
+    std::istringstream custom("Scale=115\nSkyScale=66\nArtScale=60\n");
+    std::istringstream updated(style.updated(custom));
+    TravelStyle restored;
+    CHECK(restored.read(updated)&&restored.artScale==135&&eq(restored.scale,1.15));
+    style=TravelStyle{};
+    for(int i=1;i<=144;++i){
+        auto tile=art::tile(i);
+        CHECK(tile.nativeHeight==203);
+        CHECK(std::abs((tile.right-tile.left)*1254-406)<.001);
+        CHECK(std::abs((tile.bottom-tile.top)*1254-203)<.001);
+        CHECK(std::abs(tile.left*1254-std::round(tile.left*1254))<.001);
+        CHECK(std::abs(tile.top*1254-std::round(tile.top*1254))<.001);
+        CHECK(art::tile(i,0,0).nativeHeight==203);
+        CHECK(art::tile(i,2508,2508).nativeHeight==406);
+    }
+    for(float height:{720.f,1080.f,1440.f,2160.f}){
+        auto native=art::bounds(style,{700,184},height*16/9,height,0);
+        CHECK(native.w==406&&native.h==203);
+    }
+    for(int pct:{50,75,100,135,150,200,225}){
+        style.artScale=pct;
+        auto pic=art::bounds(style,{700,184},2560,1440,31);
+        CHECK(pic.h==std::round(203.f*pct/100.f)&&pic.w==2*pic.h);
+        CHECK(std::floor(pic.x)==pic.x&&std::floor(pic.y)==pic.y);
+    }
+    std::puts("PASS 144 integral UV crops, native 406x203 at HD to 4K, ArtScale 50-225%, INI roundtrip");
+    for(int pct:{50,100,225})
+    for(float width:{420.f,700.f,1060.f})for(float scale:{.6f,1.f,1.6f})for(float shift:{-800.f,0.f,800.f})
+        for(float w:{960.f,1280.f,2560.f})for(float strip:{0.f,31.f,120.f,300.f}){
+            style.artScale=pct;style.width=width;style.dx=shift;style.scale=scale;
+            prompts::Layout keys{width,184};
+            auto a=prompts::panelBox(style,keys,w,720);
+            auto box=art::bounds(style,keys,w,720,strip);
+            if(box.w==0)continue;
+            CHECK(box.x>=0&&box.x+box.w<=w&&box.y>=(154*.75)*std::min(w/1280.f,1.f));
+            CHECK(box.y+box.h+strip<a.top);
+            CHECK(std::abs(box.x+box.w/2-(a.left+width*a.scale/2))<=.501f);
+        }
+    std::puts("PASS illustrations: 144 entries, 54 seals, hidden branches, HUD bounds");
+}
 int main(){
     passageTest();
     combatTest();
@@ -403,7 +581,10 @@ int main(){
     }
     std::puts("PASS SE/AE runtime isolation and simulated calendar callers");
     storiesTest();
+    linkedTravelTest();
+    artTest();
     expansionTest();
+    lessonTest();
     // CW puts an unpledged player in a faction. Reproduce Windhelm ->
     // Whiterun, checkpoint, identify, then wait for the neutral inspection.
     constexpr Enlistment sworn{200,true},lost{999,false};
@@ -489,7 +670,7 @@ int main(){
         int frames=0;
         while(s.state==Phase::activity&&!s.work.ending&&frames<fps*10){s.advance(1./fps);frames++;}
         CHECK(std::abs(double(frames)/fps-workSeconds(30))<.08&&s.tales.ledger.delta[gold]==90);
-        CHECK(s.work.ending&&s.work.reward==90);s.act(Action::accept);CHECK(s.state==Phase::running);
+        CHECK(s.work.ending&&std::string(s.work.ending)=="paidFix");s.act(Action::accept);CHECK(s.state==Phase::running);
     }
     std::puts("PASS timed choices, held endings, flood branches, ETA, no repeated charges at 30/60/144 fps");
     {

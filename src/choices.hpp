@@ -20,6 +20,7 @@ size_t nextStop(double minTravel,bool fork=false)const{
     return fallback;
 }
 #include "junction.hpp"
+#include "follow.hpp"
 bool offer(){
     auto& rules=cfg.stories;
     const auto& step=route.steps[last];
@@ -35,9 +36,9 @@ bool offer(){
         rules.sample=0;
     }else{
         if(!rules.hasStories())return false;
-        int camp=numberOf(Tale::coldCamp);
-        bool found=tales.campLead&&rules.rates[camp]!=0&&tales.eligible(Tale::coldCamp,rules,step.site,placement,step.minutes,route.total()-step.minutes);
-        int picked=found?camp:pickEncounter(rules.rates,1,rules.chance,[&](int i){
+        int picked=pickEncounter(rules.rates,1,rules.chance,[&](int i){
+            // State-dependent scenes are scheduled separately, never rolled twice.
+            if(i>=72&&i<firstLesson&&i!=77&&i!=79)return false;
             auto candidate=Tale(i);
             bool expanded=i>=16||candidate==Tale::prisoner||candidate==Tale::checkpoint||candidate==Tale::nazeem;
             auto current=step.site;current.bounty=localFine();
@@ -85,14 +86,15 @@ Card card()const{
     auto pay=[&](const char* key,int minutes,Supply item,int amount=1){
         return Option{key,minutes,stock(item)>=amount,-amount,item};
     };
-    if(t.beat==Beat::receipt)return {title,t.message,{"resumeRoad"}};
+    if(t.beat==Beat::receipt)return {t.link==Link::none?title:linkCard().title,t.message,{"resumeRoad"}};
+    if(t.link!=Link::none)return linkCard();
     if(numberOf(t.active)>=16)return adventureCard();
     if(t.beat==Beat::trap)return {title,"trapFound",{"challenge"},{},around};
     if(t.beat==Beat::aid)return {title,"wounded",pay("givePotion",0,healing),{"bindWound",25},pass};
     if(t.beat==Beat::interview)return {title,"suspicion",{"questioning",45},site.guard?Option{"guardStop"}:Option{},{"detourRoad",30}};
     if(t.beat==Beat::camp)return {title,"hunterOffers",{"tradeHunter"},{"directions",10},pass};
     if(t.beat==Beat::shop)return {title,"hunterOffers",pay("buyTorch",0,gold,10),{"meetHunter"},pass};
-    if(t.beat==Beat::reveal)return {title,t.secret?"coffinAlive":"coffinAsh",{"finishEscort",0,true,60}, {}, {"leaveEscort"}};
+    if(t.beat==Beat::reveal)return {title,t.secret?"coffinAlive":"coffinAsh",{"finishEscort"}, {}, {"leaveEscort"}};
     switch(t.active){
     case Tale::stranger:return {title,"strangerBody",{"approach"},t.canAmbush?check({"observe",10},cfg.avoid):Option{"observe",10},around};
     case Tale::snow:return {title,"snowBody",{"light"},pay("burn",0,torch),{"waitSnow",60}};
@@ -114,7 +116,7 @@ Card card()const{
     case Tale::cart:{
         Option raid=site.crimeFaction&&route.battleSite(route.steps[last].node)?Option{"raidCart"}:Option{};
         if(stock(iron)>0)return {title,"cartBody",{"fix",30,true,90},raid,pass};
-        return {title,"cartWood",{"fixWood",60,true,45},raid,pass};
+        return {title,"cartWood",{"fixWood",60,true,22},raid,pass};
     }
     case Tale::maiq:{
         if(t.secret)return {title,"maiqAttack",{"saveMaiq"},check({"maiqDistract",10},cfg.avoid),pass};
@@ -125,11 +127,11 @@ Card card()const{
     case Tale::nazeem:return {title,"cloudDistrict",{"sayYes"},{"sayNo"},{"duelOffer"}};
     case Tale::nirnroot:return {title,r.redUnlocked?"rootKnown":"rootSound",r.redUnlocked?check({"pickRoot",10},r.redChance):Option{"pickRoot",10},{},pass};
     case Tale::caravan:return {title,"caravanBody",{"trade"},{"accompany",companyMinutes()},pass};
-    case Tale::tracks:return {title,"tracksBody",{"track",10},site.camp?Option{"sellInfo",5,true,15}:Option{},pass};
+    case Tale::tracks:return {title,"tracksBody",{"track",10},site.camp?Option{"sellInfo",5}:Option{},pass};
     case Tale::flood:return {title,"floodBody",{"waitWater",60},bypass?Option{"bridge",int(std::ceil(t.arrival(bypass->total())-t.arrival(route.total())))}:Option{},check({"wade",15},60)};
     case Tale::pilgrim:return {title,"pilgrimBody",{"protect",10},{"inspect",5},pass};
     case Tale::dragon:return {title,"dragonBody",{"shelter",25},check({"rush"},cfg.avoid),stay};
-    case Tale::prisoner:return {title,site.owner==2?"prisonerStorm":"prisonerBody",check({"hideMan",10},100-r.escapeRisk),{"turnIn",0,true,30},pass};
+    case Tale::prisoner:return {title,site.owner==2?"prisonerStorm":"prisonerBody",check({"hideMan",10},100-r.escapeRisk),{"turnIn"},pass};
     case Tale::herbs:return {title,r.alchemy>=45?"knownHerb":"herbsBody",{"harvest",15},{"gather",5},pass};
     case Tale::ash:return {title,"ashBody",pay("askGuide",0,gold,10),{"wipe",15},{"blindWalk",30}};
     default:return {title,"moveOn",skip};
@@ -146,12 +148,12 @@ void selectOption(Action a){
     if(tales.beat==Beat::receipt){resolve(a);return;}
     auto pick=a==Action::accept?c.first:a==Action::stop?c.second:c.third;
     if(!pick.label||!pick.available)return;
+    if(tales.link!=Link::none){resolveLink(a);return;}
     if(numberOf(tales.active)>=16){adventureSelect(a,pick);return;}
     if(!pick.minutes){resolve(a);return;}
     // Freeze the risky crossing roll and the quoted time before playback.
     work={};
     work.choice=a;work.label=pick.label;work.title=c.title;
-    work.reward=std::max(0,pick.amount);
     work.soaked=tales.active==Tale::flood&&a==Action::back&&roll(100)<=100-pick.success/100;
     work.minutes=pick.minutes+(work.soaked?25:0);
     work.duration=workSeconds(work.minutes);
@@ -189,7 +191,7 @@ void resolve(Action a){
     auto& t=tales;auto& bag=t.ledger;
     auto site=route.steps[last].site;
     auto finish=[&](){
-        state=Phase::running;t.active=Tale::none;bypass.reset();
+        state=Phase::running;t.active=Tale::none;t.link=Link::none;bypass.reset();
     };
     auto result=[&](const char* text){t.beat=Beat::receipt;t.message=text;};
     auto land=[&](Meeting meet,unsigned id=0){
@@ -232,7 +234,7 @@ void resolve(Action a){
         else land(Meeting::hunter);
         return;
     }
-    if(t.beat==Beat::reveal){result(k?"partWays":"farewell");return;}
+    if(t.beat==Beat::reveal){if(!k)t.shiftLimit(-1);result(k?"partWays":"farewell");return;}
     switch(t.active){
     case Tale::stranger:
         if(k==2)result("escaped");
@@ -304,7 +306,7 @@ void resolve(Action a){
         }
         break;
     case Tale::tracks:
-        if(k==1)result("hunterPaid");
+        if(k==1){t.shiftLimit(-1);result("hunterPaid");}
         else if(t.secret)attack(Threat::wolf,3);
         else land(Meeting::deer);
         break;
@@ -327,7 +329,7 @@ void resolve(Action a){
         break;
     case Tale::prisoner:
         bag.changed=true;
-        if(k){bag.memory=1;result("caught");}
+        if(k){bag.memory=1;t.shiftLimit(1);result("caught");}
         else if(roll(100)<=100-pick.success/100){
             bag.memory=0;
             bag.battle=Battle::pursuit;

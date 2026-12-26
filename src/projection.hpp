@@ -3,6 +3,23 @@
 
 namespace rb::screen {
 struct XY {float x,y;};
+// Local game minutes drive both orbits, including long trips across midnight.
+// Fade over a short interval on either side of the horizon.
+struct Orbit { float x,height,light; };
+inline Orbit orbit(double minute,bool moon){
+    double phase=std::remainder(minute-(moon?0.:720.),1440.)/720.;
+    double edge=std::abs(phase);
+    double light=std::clamp((.545-edge)/.09,0.,1.);
+    return {float(phase*2.),float(std::cos(phase*3.141592653589793)),float(light*light*(3-2*light))};
+}
+// Twilight sits behind the day or night layer. Keep the centre of the
+// feathered landscape at 80% coverage even while both layers are visible.
+struct SkyBlend { float twilight,foreground; bool night; };
+inline SkyBlend skyBlend(float elevation){
+    float t=std::min(1.f,std::abs(elevation)*2.f);
+    float front=.8f*t*t*(3.f-2.f*t);
+    return {(.8f-front)/(1.f-front),front,elevation<0};
+}
 struct Pins {
     std::optional<XY> start,end;
     float aspect=16.f/9;

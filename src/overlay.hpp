@@ -21,12 +21,15 @@ struct HudFrame {
     bool vanilla;
     Threat threat;
     int group;
+    int artwork=0;
     Card card;
     Activity work;
     bool awaitingChoice=false;
     double passed,eta,stopExtra;
     int bounty;
-    std::string effects;
+    enum class Glyph {parcel,ring,papers,gem,coins,pace,encounters,star};
+    struct Effect {const char* label;Glyph glyph;int level;};
+    std::vector<Effect> effects;
     bool pad=false;
     prompts::Layout keys{};
 };
@@ -227,20 +230,32 @@ void project(Map* m,Ref* initial=nullptr,double dt=0){
     }else next->journey=previous->journey;
     if(trip->cfg.stories.tuning.effects){
         auto& t=trip->tales;
-        auto show=[&](bool yes,const char* key){if(yes)next->effects+="  /  "+tr(key);};
-        show(t.timeSteps()<0,"roadFast");show(t.timeSteps()>0,"roadSlower");
-        show(t.shortcutFrom>=0,"roadTrip");show(t.warning||t.nextRisk<0,"roadGuard");
+        using enum HudFrame::Glyph;
+        const auto& j=t.ledger.journal;
+        auto show=[&](bool yes,const char* key,HudFrame::Glyph glyph=star,int level=0){
+            if(yes)next->effects.push_back({key,glyph,level});
+        };
+        show(j.has(Parcel),"roadMail",parcel);show(j.has(Family),"roadKin",ring);
+        show(j.purse>0,"purseHeld",coins);show(j.has(Stone),"stoneHeld",gem);
+        show(j.has(Haunted),"spiritNear",gem);show(j.has(DarkGift),"roadHaunt",gem);
+        show(j.has(Seal),"sealHeldPass",papers);show(j.has(Forged),"forgedHeld",papers);
+        show(j.has(Ally),"friendNear");show(j.has(Revenge),"debtNear");
+        show(j.has(Rematch),"diceNear",coins);
+        show(t.ledger.memory<0,"huntNear");show(t.ledger.memory>0,"watchFriend");
+        show(t.escort,"pilgrim");show(t.companyUntil>trip->elapsed,"caravan");
+        show(t.allowance!=0,t.allowance>0?"busier":"quieter",encounters,std::abs(t.allowance));
+        show(t.timeSteps()!=0,t.timeSteps()<0?"roadFast":"roadSlower",pace);
+        show(t.shortcutFrom>=0,"roadTrip",pace);show(t.warning||t.nextRisk<0,"roadGuard");
         show(t.nextRisk>0,"roadRisk");show(t.wet,"roadWet");show(t.insight,"roadFocus");
-        show(trip->fever(),"roadFever");show(t.campLead,"roadLead");show(t.ledger.journal.has(Haunted|DarkGift),"roadHaunt");
-        show(t.ledger.journal.has(Parcel),"roadMail");show(t.ledger.journal.has(Family),"roadKin");
-        show(t.ledger.journal.has(Forged|Seal),"roadPass");
+        show(trip->fever(),"feverHeld");show(t.campLead,"roadLead");
     }
-    next->passed=trip->elapsed+trip->tales.extra(trip->elapsed);
+    if(style.png&&style.pictures)next->artwork=illustrations::select(*trip);
+    next->passed=trip->clockElapsed();
     next->eta=trip->tales.arrival(trip->route.total());
     next->stopExtra=trip->tales.extra(trip->route.steps[trip->last].minutes);
     if(trip->state==Phase::scene){
         next->card=trip->card();
-        next->bounty=trip->tales.active==Tale::checkpoint||trip->tales.active==Tale::bountyMan||trip->tales.active==Tale::bigWrit?trip->localFine():0;
+        next->bounty=(trip->tales.active==Tale::checkpoint&&trip->tales.link==Link::none)||trip->tales.active==Tale::bountyMan||trip->tales.active==Tale::bigWrit?trip->localFine():0;
     }
     next->state=trip->state;next->elapsed=trip->elapsed;next->last=trip->last;
     next->vanilla=trip->vanilla;next->threat=trip->threat;next->group=trip->group;
@@ -284,22 +299,32 @@ namespace hud {
 using smf::Vec;
 constexpr unsigned shadow=0xe51a1611;
 const unsigned &gold=style.accent,&cream=style.cream,&muted=style.muted;
-enum Image { panelSkin,eventSkin,travellerSkin,stopSkin,progressSkin };
-constexpr const char* files[]={"Panel","Encounter","Traveller","Stop","Progress"};
-std::array<void*,std::size(files)+6> textures{};
+enum Image { panelSkin,eventSkin,travellerSkin,stopSkin,progressSkin,sunSkin,moonSkin,daySkin,duskSkin,nightSkin };
+constexpr const char* files[]={"Panel","Encounter","Traveller","Stop","Progress","Sun","Moon","SkyDay","SkyDusk","SkyNight"};
+static_assert(std::size(files)==nightSkin+1);
+constexpr size_t sheetStart=std::size(files)+6;
+constexpr size_t sealSheet=sheetStart+illustrations::sheets;
+std::array<void*,sealSheet+1> textures{};
+std::array<Vec,illustrations::sheets> sheetSizes{};
 void loadImages(){
     if(!smf::refreshTextures)return;
     smf::refreshTextures=false;
     if(!smf::loadTexture||!smf::drawImage||!smf::disposeTexture)return;
     for(size_t i=0;i<textures.size();i++){
-        auto name=i<std::size(files)?std::string(files[i]):
+        auto name=i==sealSheet?std::string("Encounters/Insignia"):
+            i>=sheetStart?std::string("Encounters/Sheet")+std::to_string(1+i-sheetStart):
+            i<std::size(files)?std::string(files[i]):
             std::string("Buttons/")+prompts::art[(i-std::size(files))/3][(i-std::size(files))%3].file;
         auto path=std::string("Data/Interface/RoadsBetween/Textures/")+name+".png";
         if(textures[i])smf::disposeTexture(path.c_str());
         textures[i]=nullptr;
-        if(!style.png||!std::ifstream(path,std::ios::binary))continue;
+        if(!style.png||(i>=sheetStart&&!style.pictures)||!std::ifstream(path,std::ios::binary))continue;
         Vec size{};
         textures[i]=smf::loadTexture(path.c_str(),&size);
+        if(i>=sheetStart&&i<sealSheet){
+            sheetSizes[i-sheetStart]=size;
+            spdlog::info("Illustration sheet {}: {}x{} scale {}%",i-sheetStart+1,size.x,size.y,style.artScale);
+        }
         spdlog::info("UI {}: {}",name,textures[i]?"PNG":"fallback");
     }
 }
@@ -365,7 +390,7 @@ struct Board {
             if(part==1||!screen::clip(a,b,lo,hi))continue;
             screen::dashes(path[i-1].minutes,path[i].minutes,s.elapsed,dashPeriod,lo,hi,[&](float u,float v){
                 auto begin=pixel(screen::mix(a,b,u)),end=pixel(screen::mix(a,b,v));
-                bar(begin,end,shadow,style.line+1);bar(begin,end,cream,style.line*.7f);
+                bar(begin,end,0x381a1611,style.line+.55f);bar(begin,end,cream,style.line*.7f);
             });
         }
         auto last=projected.front();
@@ -480,7 +505,6 @@ struct Board {
             }
             if(!opt.available)cost=tr("roadNeed");
             else{
-                if(opt.amount>0)cost="+"+std::to_string(opt.amount)+" "+tr("coins");
                 if(opt.minutes||opt.saved){
                     if(!cost.empty())cost+="    ";
                     if(opt.minutes)cost+="+"+std::to_string(opt.minutes)+tr("min")+"    ";
@@ -518,7 +542,6 @@ struct Board {
         label(mid-65*k,top+10*k,style.title,width-178*k,title,gold);
         label(right-84*k,top+13*k,style.hint,138*k,tr("eta")+"  "+timeText(s.journey->hour*60+a.eta),muted);
         std::string line=tr(a.line().c_str());
-        if(a.ending&&a.reward>0)line+="   +"+std::to_string(a.reward)+" "+tr("coins");
         label(mid,top+44*k,style.text,width-46*k,line,cream);
         float f=float(a.fraction()),ybar=top+81*k,lo=left+27*k,hi=right-27*k,pos=lo+(hi-lo)*f;
         bar({lo,ybar},{hi,ybar},0x9945433d,5);
@@ -534,6 +557,42 @@ struct Board {
         auto status=tr("working")+"  "+std::to_string(std::min(99,int(f*100)))+"%";
         label(mid,top+97*k,style.hint,width-42*k,status+"     +"+std::to_string(a.minutes)+tr("min"),gold);
     }
+    #include "sky_panel.hpp"
+    void illustration(const HudFrame& s,float stripHeight){
+        auto uv=illustrations::tile(s.artwork);
+        if(uv.sheet<0)return;
+        const auto painting=illustrations::resolve(s.artwork,textures[sheetStart+uv.sheet]!=nullptr);
+        uv=illustrations::tile(painting.id);
+        if(uv.sheet<0)return;
+        auto image=textures[sheetStart+uv.sheet];
+        if(!image)return;
+        const auto pixels=sheetSizes[uv.sheet];
+        uv=illustrations::tile(painting.id,pixels.x,pixels.y);
+        auto frame=illustrations::bounds(style,s.keys,w,h,stripHeight,uv.nativeHeight);
+        if(frame.w<=0)return;
+        k=std::min(w/1280.f,h/720.f);
+        float l=std::round(x+frame.x),t=std::round(y+frame.y),r=l+frame.w,b=t+frame.h;
+        // Thin brass fillets sit outside the painted area. No text on the art.
+        auto surround=[&](float gap,unsigned color){
+            float pad=gap*k;
+            smf::rect(draw,{l-pad,t-pad},{r+pad,b+pad},color,pad,0);
+        };
+        surround(5,0xae12100d);
+        surround(3,opacity(gold,.72f));
+        surround(2,0xff211b14);
+        smf::drawImage(draw,image,{l,t},{r,b},{uv.left,uv.top},{uv.right,uv.bottom},0xffffffff);
+        if(painting.seal>=0&&textures[sealSheet]){
+            float u=(painting.seal%9)/9.f,v=(painting.seal/9)/6.f;
+            float size=frame.h*.34f,margin=frame.h*.055f;
+            smf::drawImage(draw,textures[sealSheet],{l+margin,b-margin-size},{l+margin+size,b-margin},
+                           {u,v},{u+1.f/9,v+1.f/6},0xffffffff);
+        }
+        for(int side:{-1,1})for(int row:{-1,1}){
+            Vec corner{side==1?l-3*k:r+3*k,row==1?t-3*k:b+3*k};
+            bar(corner,{corner.x+side*26*k,corner.y},gold,1.6f);
+            bar(corner,{corner.x,corner.y+row*15*k},gold,1.6f);
+        }
+    }
     void panel(const HudFrame& s){
         if(s.state==Phase::activity){workPanel(s);return;}
         if(s.state==Phase::scene){roadChoice(s);return;}
@@ -545,7 +604,7 @@ struct Board {
         auto from=s.journey->from;
         auto to=s.journey->to;
         if(s.journey->previewOnly)from="["+tr("sim")+"]  "+from;
-        auto detail=timeText(startHour*60+s.passed)+"      "+tr("elapsed")+" "+minutes(s.passed)+"      "+tr("left")+" "+minutes(s.eta-s.passed)+s.effects;
+        auto detail=timeText(startHour*60+s.passed)+"      "+tr("elapsed")+" "+minutes(s.passed)+"      "+tr("left")+" "+minutes(s.eta-s.passed);
         auto buttons=[](std::string yes,std::string no){return std::pair{yes,no};};
         auto hint=buttons(tr("start"),tr("cancel"));
         if(s.state==Phase::choice){
@@ -620,5 +679,12 @@ void __stdcall renderTravel(){
     if(smf::mouseCursor&&hidCursor.load())smf::mouseCursor(-1);
     hud::loadImages();
     board.route(*snapshot);
+    if(style.sky){
+        auto skyBoard=board;
+        skyBoard.k*=style.skyScale*.01f;
+        skyBoard.skyDial(*snapshot);
+    }
     board.panel(*snapshot);
+    float stripHeight=board.statusStrip(*snapshot);
+    if(snapshot->artwork)board.illustration(*snapshot,stripHeight);
 }

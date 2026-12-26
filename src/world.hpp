@@ -129,9 +129,10 @@ RE::TESNPC* opponent(Threat kind,int index,unsigned level){
     if(kind==Threat::duelist)return RE::TESForm::LookupByID<RE::TESNPC>(0x103503);
     if(kind==Threat::silver)return RE::TESForm::LookupByID<RE::TESNPC>(index==1?0x2ab89:0x2ab87);
     if(kind==Threat::dawn)return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESNPC>(index==2?0x13ec7:0x13ec3,"Dawnguard.esm");
+    if(kind==Threat::flame)return RE::TESForm::LookupByID<RE::TESNPC>(0x23aa6);
     if(kind==Threat::troll)return RE::TESForm::LookupByID<RE::TESNPC>(trollBase(level));
     constexpr unsigned lists[]={0x39cfc,0x3dec8,0x1e770,0x39cfc,0x3dec8};
-    constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5,0,0x1fc5b,0x1fc5c,0,0,0,0x104b62,0x2b129,0x10ec90,0,0};
+    constexpr unsigned species[]={0,0x33973,0x30cdc,0xb83c2,0x42266,0xfe2d5,0,0x1fc5b,0x1fc5c,0,0,0,0x104b62,0x2b129,0x10ec90,0,0,0};
     static_assert(std::size(species)==std::size(minGroup));
     auto id=kind==Threat::bandit?lists[index]:species[typeIndex(kind)];
     if(kind==Threat::thalmor&&index)id=index==1?0x2b128:0x2b12a;

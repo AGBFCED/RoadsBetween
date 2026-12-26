@@ -15,9 +15,15 @@ if not exist build\prefix\lib\cmake\spdlog\spdlogConfig.cmake (
  cmake --build build/logvs --target install --config Release -j 5 || exit /b 1
 )
 cmake -S . -B build/outvs -G "Visual Studio 17 2022" -A x64 -DRB_AE=OFF || exit /b 1
-cmake -S . -B build/outae -G "Visual Studio 17 2022" -A x64 -DRB_AE=ON || exit /b 1
-for %%D in (outvs outae) do (
+set "targets=outvs"
+set "ae_args="
+if /i "%~1"=="release" (
+ cmake -S . -B build/outae -G "Visual Studio 17 2022" -A x64 -DRB_AE=ON || exit /b 1
+ set "targets=outvs outae"
+ set "ae_args=--ae build/outae"
+)
+for %%D in (%targets%) do (
  cmake --build build/%%D --config Release -j 6 || exit /b 1
  build\%%D\Release\RoadTests.exe || exit /b 1
 )
-python tools\pack.py || exit /b 1
+python tools\pack.py %ae_args% || exit /b 1
